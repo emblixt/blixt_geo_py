@@ -8,6 +8,7 @@ xarray
 
 # Plotting / interactive
 bokeh>=3.5      # The fluid substitution dialog of LithoFluidsTable. In 3.4 it is drawn behind other tables
+jupyter_bokeh>=4.0  # Live Bokeh layouts (with Python callbacks) in Jupyter notebooks, see BokehModel
 
 # Geophysics
 segyio          # io/io.py
