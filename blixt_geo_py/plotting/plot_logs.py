@@ -1,8 +1,6 @@
 import logging
 import os
 from copy import deepcopy
-from tkinter import Tk
-from tkinter.filedialog import asksaveasfilename
 
 import blixt_geo_py.rp.anisotropy as bra
 import matplotlib as mpl
@@ -1834,6 +1832,10 @@ legend_code = """
 
 
 def save_as_las():
+    # Imported here so that the module can be used with Python builds without tkinter (e.g. the shared portable Python)
+    from tkinter import Tk
+    from tkinter.filedialog import asksaveasfilename
+
     root = Tk()
     root.attributes('-topmost', True)
     root.withdraw()
