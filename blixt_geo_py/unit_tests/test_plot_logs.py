@@ -492,9 +492,20 @@ class TestPlot(unittest.TestCase):
         # The points can only be moved in the well synthetics
         draw_tools = {_name: [_t for _t in _f.tools if isinstance(_t, PointDrawTool)] for _name, _f in figures.items()}
         self.assertEqual(1, len(draw_tools['SYNTH']))
-        self.assertTrue(all(len(_t) == 0 for _name, _t in draw_tools.items() if _name != 'SYNTH'))
-        self.assertFalse(draw_tools['SYNTH'][0].add)
-        points_cds = draw_tools['SYNTH'][0].renderers[0].data_source
+        draw_tool = draw_tools['SYNTH'][0]
+        self.assertFalse(draw_tool.add)
+        # and are only drawn there
+        self.assertIs(draw_tool.renderers[0], [_r for _r in figures['SYNTH'].renderers
+                                               if _r.data_source is draw_tool.renderers[0].data_source][0])
+        # The tool is active for dragging in the well synthetics ...
+        self.assertIs(draw_tool, figures['SYNTH'].toolbar.active_drag)
+        # ... and can be selected in the visible toolbar (the toolbar of the last column, next to the grid)
+        visible_toolbar = grid.children[1]
+        self.assertIn(draw_tool, visible_toolbar.tools)
+        # No other column has the tool
+        self.assertTrue(all(len(_t) == 0 for _name, _t in draw_tools.items()
+                            if _name != 'SYNTH' and figures[_name].toolbar is not visible_toolbar))
+        points_cds = draw_tool.renderers[0].data_source
         self.assertEqual(['blue', 'red'], list(points_cds.data['color']))
         # The default points are within the model
         self.assertTrue(all(1780. < _y < 1980. for _y in points_cds.data['y']))

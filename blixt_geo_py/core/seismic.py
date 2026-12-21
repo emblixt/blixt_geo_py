@@ -813,8 +813,18 @@ class AvoAnalyzer:
         _renderer = self.figure.scatter(x='x', y='y', fill_color='color', source=cds, line_color='black', size=10)
         draw_tool = PointDrawTool(renderers=[_renderer], empty_value='black', add=allow_add)
         if only_this_figure:
+            from blixt_geo_py.plotting.log_plotter import find_figures
             self.figure.add_tools(draw_tool)
+            # Dragging is a drag gesture, so the tool must also be the active drag tool (instead of the pan tool)
             self.figure.toolbar.active_tap = draw_tool
+            self.figure.toolbar.active_drag = draw_tool
+            # When the layout only shows the toolbar of another figure (see LogPlotter.draw_ext_toolbar()), the tool
+            # must also be added to that figure, so that it can be selected in the visible toolbar. The points are
+            # only drawn in self.figure, so they can't be moved from the other figure
+            if self.toolbar is not None:
+                for _f in find_figures(self.grid):
+                    if _f is not self.figure and _f.toolbar is self.toolbar:
+                        _f.add_tools(draw_tool)
         else:
             add_tool_to_layout(self.grid, draw_tool)
 
