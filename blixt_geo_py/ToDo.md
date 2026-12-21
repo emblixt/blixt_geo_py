@@ -199,3 +199,10 @@ Collected on 2026-11-03. Each item gives the file (relative to this folder), the
 ### 2026-12-18
 - Setting the well style and working intervals is not working properly in CrossPlotter. Test it first to diagnose the problem, then we can try to fix it
 - The model synthetics doesn't update in compare_synth_with_seismic() when updating the wavelet central frequency 
+- Make sure all functions that display a bokeh DataTable can have a title. Then make that these titles are displayed wherever they are used. 
+
+### ~~Add AvoAnalyzer to compare_synth_with_seismic~~ (compare_synth_with_seismic(..., avo_analysis=True, extraction_points=None) returns (points_table, avo_figure) as two extra elements. Uses AvoAnalyzer.draw_sections() and extract_avo_from_figure() in core/seismic.py. Test in test_plot_logs.test_compare_seismic_avo_analysis)
+- ~~I would like to add AVO "extraction points" to the well synthetics column (well_synth_idx) of compare_synth_with_seis(), similar to how it is done in laminar_model() in PL1294S.py~~ (the grid is then drawn with draw_ext_toolbar(), and returned as Row(gridplot, toolbar))
+- ~~The extraction points should only be visible, and controllable, in the well synthetics column, but AVO curves should be extracted also from the Model synthetic and real seismic columns too, if they are present.~~ (the points can be dragged, not added. A point outside the depth range of a column gives no curve from that column. The curves follow the Backus, frequency and shift sliders and the model updates)
+- ~~The extracted AVO curves should be plotted with different markers for the different columns, and with legend telling the user where it is extracted from.~~ (circle: Well synth, triangle: Model synth, diamond: Seismic. The color is the color of the point. Click a legend item to hide it)
+- ~~By default we should start with two extraction points, one blue and one red.~~ (at 1/3 and 2/3 of the depth range of the model, or of the well synthetics)

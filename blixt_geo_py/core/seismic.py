@@ -789,7 +789,9 @@ class AvoAnalyzer:
             return []
 
     def add_point_tool(self,
-                       cds: ColumnDataSource):
+                       cds: ColumnDataSource,
+                       only_this_figure: bool = False,
+                       allow_add: bool = True):
         """
         Adds a PointDrawTool to the given figure.
         Adds the data coordinates and array indexes of the points to the input ColumnDataSource
@@ -797,13 +799,24 @@ class AvoAnalyzer:
         :param cds:
             ColumnDataSource
             The source of the points drawn or added to the current figure
+        :param only_this_figure:
+            bool
+            If True, the tool is only added to the figure with the seismic section, so that the points can't be
+            moved from the other columns of the layout. Else it is added to all figures of the layout
+        :param allow_add:
+            bool
+            If False, the points can only be dragged (and not added by tapping)
         :return:
         """
         from blixt_geo_py.plotting.log_plotter import add_tool_to_layout
 
         _renderer = self.figure.scatter(x='x', y='y', fill_color='color', source=cds, line_color='black', size=10)
-        draw_tool = PointDrawTool(renderers=[_renderer], empty_value='black')
-        add_tool_to_layout(self.grid, draw_tool)
+        draw_tool = PointDrawTool(renderers=[_renderer], empty_value='black', add=allow_add)
+        if only_this_figure:
+            self.figure.add_tools(draw_tool)
+            self.figure.toolbar.active_tap = draw_tool
+        else:
+            add_tool_to_layout(self.grid, draw_tool)
 
         # if isinstance(self.grid, GridPlot):
         #     for child in self.grid.children:
@@ -842,9 +855,14 @@ class AvoAnalyzer:
 
 
     def add_points_table(self,
-                         cds: ColumnDataSource):
+                         cds: ColumnDataSource,
+                         ig_columns: bool = True):
         """
-
+        :param cds:
+            ColumnDataSource with the extraction points
+        :param ig_columns:
+            bool
+            If False, the Intercept, Gradient and Quality columns are left out
         :return:
         """
 
@@ -874,9 +892,9 @@ class AvoAnalyzer:
         g_var_column =    TableColumn(field='gradient_var', title='G*', formatter=formatter_2)
         q_column =    TableColumn(field='quality', title='Qual.', formatter=formatter_2)
 
-        if self.section_type in section_types:
+        if ig_columns and self.section_type in section_types:
             [columns.append(_c) for _c in [i_column, g_column, q_column]]
-        if self.model is not None:
+        if ig_columns and self.model is not None:
             [columns.append(_c) for _c in [i_var_column, g_var_column]]
 
         title = Div(text =
@@ -955,6 +973,70 @@ class AvoAnalyzer:
         # return the  results
         #
         return points_table, update_avo, avo_figure, ixg_figure, eei_figure, chi_input, avo_cds
+
+    def draw_sections(self,
+                      points_cds: ColumnDataSource,
+                      sections: dict,
+                      width: int = 600,
+                      height: int = 300):
+        """
+        Lets the user move the extraction points in the seismic section of this AvoAnalyzer (only), and extracts the
+        AVO amplitudes at the depth of these points from all the given "avo sections" (figures with amplitude vs.
+        incident angle and depth), e.g. the well synthetic, the model synthetic and the real seismic in
+        compare_synth_with_seismic().
+
+        :param points_cds:
+            ColumnDataSource with the extraction points, see self.cds
+        :param sections:
+            dict
+            {source label: (figure, marker)}, e.g. {'Well synth': (p_synth, 'circle'), 'Seismic': (p_seis, 'diamond')}
+        :param width:
+        :param height:
+            Size of the AVO plot in pixels
+        :return:
+            points_table, avo_figure, avo_cds, update_avo
+            Call update_avo() whenever the data of the sections has changed (the AVO curves are updated automatically
+            when the points are moved)
+        """
+        from bokeh.models import CDSView, GroupFilter, HoverTool, Legend, LegendItem
+
+        self.add_point_tool(points_cds, only_this_figure=True, allow_add=False)
+        points_table = self.add_points_table(points_cds, ig_columns=False)
+
+        def calc_avo() -> dict:
+            _dict = avo_amplitudes_empty_dict()
+            for _label, (_p, _marker) in sections.items():
+                _this = extract_avo_from_figure(points_cds, _p, _label, _marker)
+                for _key in _dict:
+                    _dict[_key] += _this[_key]
+            return _dict
+
+        avo_cds = ColumnDataSource(calc_avo())
+
+        p_avo = figure(width=width, height=height, tools='pan,wheel_zoom,box_zoom,reset',
+                       title='AVO at the extraction points')
+        p_avo.toolbar.logo = None
+        legend_items = []
+        for _label, (_p, _marker) in sections.items():
+            _view = CDSView(filter=GroupFilter(column_name='source', group=_label))
+            _renderer = p_avo.scatter(x='angle', y='amplitude', source=avo_cds, view=_view, marker=_marker,
+                                      fill_color='color', line_color='black', size=8)
+            # Neutral marker, so that the legend shows the source, and not the color of the first point
+            _legend_glyph = p_avo.scatter(x=[], y=[], marker=_marker, fill_color='lightgray',
+                                          line_color='black', size=8)
+            legend_items.append(LegendItem(label=_label, renderers=[_renderer, _legend_glyph]))
+        p_avo.add_layout(Legend(items=legend_items, click_policy='hide', label_text_font_size='10px'))
+        p_avo.add_tools(HoverTool(tooltips=[('', '@label'), ('Angle', '@angle{0.0}'),
+                                            ('Amplitude', '@amplitude{0.000}')]))
+        p_avo.xaxis.axis_label = 'Incident angle [deg]'
+        p_avo.yaxis.axis_label = 'Amplitude'
+
+        def update_avo():
+            avo_cds.data = calc_avo()
+
+        points_cds.on_change('data', lambda attr, old, new: update_avo())
+
+        return points_table, p_avo, avo_cds, update_avo
 
 
 def create_seismic_figure(
@@ -1982,6 +2064,87 @@ def get_size_of_seismic_figure(p: figure):
     test = srcs[0]
     test = test.data['value']
     return test[0].T.shape
+
+def get_image_renderer(p: figure):
+    """
+    Returns the first GlyphRenderer of the figure p that draws an image (e.g. seismic traces), or None
+    """
+    from bokeh.models import GlyphRenderer
+    from bokeh.models.glyphs import Image
+    for r in p.renderers:
+        if isinstance(r, GlyphRenderer) and isinstance(r.glyph, Image):
+            return r
+    return None
+
+
+def avo_amplitudes_empty_dict() -> dict:
+    """
+    Empty data for the ColumnDataSource returned by AvoAnalyzer.draw_sections(), which follows the structure of
+    AvoAmplitudes.cds, plus the 'source' (name of the section the amplitudes are extracted from) and
+    'label' (legend text) columns
+    """
+    return dict(use=[], name=[], color=[], marker=[], angle=[], sin2theta=[], amplitude=[], chi_angle=[],
+                eei_amplitude=[], source=[], label=[])
+
+
+def extract_avo_from_figure(points_cds: ColumnDataSource,
+                            p: figure,
+                            source_label: str,
+                            marker: str = 'circle') -> dict:
+    """
+    Extracts the amplitude vs. incident angle at the depth of each point in points_cds, from the seismic image
+    ("avo section", i.e. incident angle along the x-axis and depth along the y-axis) drawn in figure p.
+
+    The geometry of the image is read from its glyph each time this is called, so changes in its depth range
+    (e.g. when a model is updated) are respected. Points that lie outside the depth range of the image are skipped.
+
+    :param points_cds:
+        ColumnDataSource with the extraction points, following the structure of AvoAnalyzer.cds.
+        Only the 'name', 'y' (depth) and 'color' columns are used
+    :param p:
+        Figure with the seismic image, as drawn by LogPlotter (see add_seismic_traces() in log_plotter.py), where
+        each angle column of the image has a width of one degree, starting at the glyph x
+    :param source_label:
+        str
+        Name of the section, e.g. 'Well synth', used in the 'source' and 'label' columns
+    :param marker:
+        str
+        Marker used for the amplitudes of this section
+    :return:
+        dict
+        Following the structure of avo_amplitudes_empty_dict()
+    """
+    _dict = avo_amplitudes_empty_dict()
+    renderer = get_image_renderer(p) if p is not None else None
+    if renderer is None:
+        return _dict
+
+    _glyph = renderer.glyph
+    x0, y0, dw, dh = _glyph.x, _glyph.y, _glyph.dw, _glyph.dh
+    values = np.asarray(renderer.data_source.data['value'][0])  # shape: (n depths, n angles)
+    n_rows, n_cols = values.shape
+    angles = x0 + np.arange(n_cols) * dw / n_cols
+
+    for _i, _name in enumerate(points_cds.data['name']):
+        _y = points_cds.data['y'][_i]
+        if _y is None or np.isnan(_y) or _y < y0 or _y > y0 + dh or n_rows < 2:
+            continue
+        _row = int(round((_y - y0) / dh * (n_rows - 1)))
+        _color = points_cds.data['color'][_i]
+        for _j in range(n_cols):
+            _dict['use'].append(True)
+            _dict['name'].append(_name)
+            _dict['color'].append(_color)
+            _dict['marker'].append(marker)
+            _dict['angle'].append(float(angles[_j]))
+            _dict['sin2theta'].append(float(np.sin(angles[_j] * np.pi / 180.) ** 2))
+            _dict['amplitude'].append(float(values[_row, _j]))
+            _dict['chi_angle'].append(np.nan)
+            _dict['eei_amplitude'].append(np.nan)
+            _dict['source'].append(source_label)
+            _dict['label'].append('{} - {}'.format(_name, source_label))
+    return _dict
+
 
 def filter_dict(_dict, _key, _value, _operator):
     """

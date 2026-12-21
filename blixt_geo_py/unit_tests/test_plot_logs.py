@@ -451,6 +451,88 @@ class TestPlot(unittest.TestCase):
         case_selector.value = 'Oil'
         self.assertFalse(np.array_equal(base_synthetic, image.data_source.data['value'][0]))
 
+    def test_compare_seismic_avo_analysis(self):
+        # AVO extraction points in the well synthetics, with AVO curves from the well synthetic, model synthetic
+        # and real seismic
+        from bokeh.models import GlyphRenderer, PointDrawTool
+        from bokeh.models.glyphs import Image
+        from blixt_geo_py.core.core import LithoFluid
+        from blixt_geo_py.core.models import Model, Layer
+        from blixt_geo_py.plotting.log_plotter import get_grid_plot
+
+        wp = Project(name='MyProject', project_table=project_table)
+        wp.load_all_wells()
+        well = [_w for _w in wp.wells if _w.name == 'WELL_F'][0]
+        model = Model(depth_to_top=Q_(1780., 'm'), layers=[
+            Layer('Cap', 'Base', thickness=Q_(50., 'm'), litho_fluid=LithoFluid(default='shale')),
+            Layer('Reservoir', 'Base', thickness=Q_(50., 'm'), litho_fluid=LithoFluid(default='brine_sst')),
+            Layer('Reservoir', 'Oil', thickness=Q_(50., 'm'), litho_fluid=LithoFluid(default='oil_sst')),
+            Layer('Bottom', 'Base', thickness=Q_(50., 'm'), litho_fluid=LithoFluid(default='shale')),
+        ])
+        log_table = LogTable({'Density': 'rho_dry', 'P velocity': 'vp_dry', 'S velocity': 'vs_dry'})
+        # Fake real seismic along the well
+        well_depth = well.get_log_curve('vp_dry').depth.values
+        angles = np.arange(10., 31., 1.)
+        rng = np.random.default_rng(0)
+        seismic = SeismicTraces(x=angles, y=well_depth, traces=None,
+                                cds=ColumnDataSource({'value': [rng.normal(size=(len(well_depth), len(angles)))]}),
+                                trace_type='avo', title='Fake seismic')
+
+        # Without avo_analysis, the output is unchanged
+        output = bupp.compare_synth_with_seismic(well, LogTable({'Volume': 'vcl'}), log_table, seismic,
+                                                 model=model)
+        self.assertEqual(len(output), 11)
+
+        output = bupp.compare_synth_with_seismic(well, LogTable({'Volume': 'vcl'}), log_table, seismic,
+                                                 model=model, avo_analysis=True)
+        self.assertEqual(len(output), 13)
+        grid, backus_slider, avo_figure = output[0], output[1], output[-1]
+        figures = {_c[0].name: _c[0] for _c in get_grid_plot(grid).children}
+
+        # The points can only be moved in the well synthetics
+        draw_tools = {_name: [_t for _t in _f.tools if isinstance(_t, PointDrawTool)] for _name, _f in figures.items()}
+        self.assertEqual(1, len(draw_tools['SYNTH']))
+        self.assertTrue(all(len(_t) == 0 for _name, _t in draw_tools.items() if _name != 'SYNTH'))
+        self.assertFalse(draw_tools['SYNTH'][0].add)
+        points_cds = draw_tools['SYNTH'][0].renderers[0].data_source
+        self.assertEqual(['blue', 'red'], list(points_cds.data['color']))
+        # The default points are within the model
+        self.assertTrue(all(1780. < _y < 1980. for _y in points_cds.data['y']))
+
+        avo_cds = [_r for _r in avo_figure.renderers if isinstance(_r, GlyphRenderer)][0].data_source
+        self.assertEqual({'Well synth', 'Model synth', 'Seismic'}, set(avo_cds.data['source']))
+        self.assertEqual(['Well synth', 'Model synth', 'Seismic'],
+                         [_i.label.value for _i in avo_figure.legend[0].items])
+
+        # The extracted amplitudes are those of the image at the depth of the point
+        def image_row(_fig, _y):
+            _image = [_r for _r in _fig.renderers if isinstance(_r, GlyphRenderer) and isinstance(_r.glyph, Image)][0]
+            _values = np.array(_image.data_source.data['value'][0])
+            _row = int(round((_y - _image.glyph.y) / _image.glyph.dh * (_values.shape[0] - 1)))
+            return _values[_row, :]
+
+        def extracted(_source, _name):
+            return np.array([_a for _a, _s, _n in zip(avo_cds.data['amplitude'], avo_cds.data['source'],
+                                                     avo_cds.data['name']) if _s == _source and _n == _name])
+
+        name_0, y_0 = points_cds.data['name'][0], points_cds.data['y'][0]
+        for _source, _column in [('Well synth', 'SYNTH'), ('Model synth', 'MODEL_SYNTH'), ('Seismic', 'SEISMIC')]:
+            np.testing.assert_allclose(image_row(figures[_column], y_0), extracted(_source, name_0))
+
+        # The AVO curves follow the well synthetic when the backus length changes
+        before = extracted('Well synth', name_0)
+        backus_slider.trigger('value_throttled', 0, 10)
+        self.assertFalse(np.allclose(before, extracted('Well synth', name_0)))
+        np.testing.assert_allclose(image_row(figures['SYNTH'], y_0), extracted('Well synth', name_0))
+
+        # A point moved above the model gives no model synthetic amplitudes, but still the others
+        _data = dict(points_cds.data)
+        _data['y'] = [1700.] + list(_data['y'][1:])
+        points_cds.data = _data
+        self.assertEqual(0, len(extracted('Model synth', name_0)))
+        self.assertGreater(len(extracted('Well synth', name_0)), 0)
+        self.assertGreater(len(extracted('Seismic', name_0)), 0)
+
     def test_compare_model_with_well(self, unit_test=True):
         # With unit_test=False, the widgets are returned so that they can be used in a bokeh server, see plotting/main.py
         from bokeh.models import GlyphRenderer, Range1d

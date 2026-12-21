@@ -758,7 +758,9 @@ def compare_synth_with_seismic(
         height: int | None = None,
         name_of_seismic: str | None = None,
         ignore_well_synth: bool = False,
-        layers_width: float = 0.3
+        layers_width: float = 0.3,
+        avo_analysis: bool = False,
+        extraction_points: list | None = None
 ):
 
     """
@@ -796,8 +798,27 @@ def compare_synth_with_seismic(
         float
         Width of the column with the names of the model layers, relative to the other columns (which have width 1).
         Only used when a model is given. Use 0 to leave the column out
+    :param avo_analysis:
+        bool
+        If True, AVO extraction points are added to the well synthetics column (where they can be dragged), and the
+        AVO curves at the depth of these points are extracted from the well synthetic, the model synthetic and the real
+        seismic (those of them that are plotted). The points table and the AVO plot are then returned as two extra
+        elements at the end of the returned tuple. Requires the well synthetics (ignore_well_synth=False)
+    :param extraction_points:
+        list
+        Optional, only used when avo_analysis is True
+        List of (incident angle [deg], depth [m MD]) of the extraction points (max four), e.g. [(20, 2450), (20, 2500)]
+        By default two points are placed at 1/3 and 2/3 of the depth range of the model (or of the well synthetics
+        when no model is given)
     :return:
+        (grid, backus_slider, freq_slider, shift_slider, data_table, color_amp_factor, lf_table, lf_controls,
+        model_table, model_controls, case_selector), followed by (points_table, avo_figure) when avo_analysis is True
     """
+    if avo_analysis and ignore_well_synth:
+        print_info('AVO analysis needs the well synthetics, so it is skipped when ignore_well_synth is True',
+                   'warning', logger)
+        avo_analysis = False
+
     if width is None:
         width = 1000.
     if height is None:
@@ -1112,7 +1133,14 @@ def compare_synth_with_seismic(
         )
 
     plotter.columns = log_columns
-    grid = plotter.draw()
+    if avo_analysis:
+        # The PointDrawTool of the AVO extraction points can't be added to a gridplot with merged tools,
+        # so the grid is returned as a Row of the gridplot and a toolbar
+        grid = plotter.draw_ext_toolbar()
+    else:
+        grid = plotter.draw()
+    # The gridplot within the layout
+    _gp = get_grid_plot(grid)
 
     if laminar_model is not None:
         layers_cds = ColumnDataSource(layer_names_data(laminar_model.model))
@@ -1122,9 +1150,9 @@ def compare_synth_with_seismic(
 
     # Fake some data to add a legend to the real seismic
     if seismic_traces is not None:
-        grid.children[seismic_idx][0].scatter([0], [0], fill_color=None, line_color=None, size=0,
+        _gp.children[seismic_idx][0].scatter([0], [0], fill_color=None, line_color=None, size=0,
                                     legend_label='Shift = {}m MD'.format(shift_slider.value))
-        grid.children[seismic_idx][0].legend.label_text_font_size = '10px'
+        _gp.children[seismic_idx][0].legend.label_text_font_size = '10px'
         if ignore_well_synth:
             avo_columns =  [seismic_idx]
         else:
@@ -1134,13 +1162,13 @@ def compare_synth_with_seismic(
     else:
         avo_columns = []
 
-    for ax in [grid.children[_i][0] for _i in avo_columns]:
+    for ax in [_gp.children[_i][0] for _i in avo_columns]:
         ax.x_range.start = avo_angles[0]
         ax.x_range.end = avo_angles[-1]
 
     # Add possibility to modify colors on the real seismic
     if seismic_traces is not None:
-        color_amp_factor = add_color_amp(grid.children[seismic_idx][0])
+        color_amp_factor = add_color_amp(_gp.children[seismic_idx][0])
     else:
         color_amp_factor = Div(text='', width=1, height=1)
 
@@ -1148,6 +1176,38 @@ def compare_synth_with_seismic(
         data_table = add_strat_table(grid, stratigraphy=wis.get_intervals_dict(well.name), column_index=wis_idx)
     else:
         data_table = Div(text='', width=10, height=10)
+
+    #
+    # AVO extraction points in the well synthetics, with AVO curves extracted from all the "avo" columns
+    #
+    if avo_analysis:
+        from blixt_geo_py.core.seismic import AvoAnalyzer
+        from blixt_geo_py.core.models import total_cds_thickness
+        synth_fig = select_column(grid, 'SYNTH')
+        if extraction_points is None:
+            # Two points at 1/3 and 2/3 of the depth range of the model, or of the well synthetics
+            if laminar_model is not None:
+                _top = float(model.depth_to_top.to('m').magnitude)
+                _base = _top + float(total_cds_thickness(cds_m))
+            else:
+                _top, _base = float(np.nanmin(depth)), float(np.nanmax(depth))
+            _mid_angle = float(np.mean(avo_angles))
+            extraction_points = [[_mid_angle, _top + (_base - _top) / 3.],
+                                 [_mid_angle, _top + 2. * (_base - _top) / 3.]]
+        analyze_avo = AvoAnalyzer(grid, 'avo section', extraction_points, column_name='SYNTH')
+        points_cds = analyze_avo.cds
+        # Blue and red by default
+        points_cds.data['color'] = ['blue', 'red', 'green', 'yellow'][:len(points_cds.data['name'])]
+        sections = {'Well synth': (synth_fig, 'circle')}
+        if laminar_model is not None:
+            sections['Model synth'] = (select_column(grid, 'MODEL_SYNTH'), 'triangle')
+        if seismic_traces is not None:
+            sections['Seismic'] = (select_column(grid, 'SEISMIC'), 'diamond')
+        points_table, avo_figure, _avo_cds, update_avo = analyze_avo.draw_sections(
+            points_cds, sections, width=int(width / 2), height=int(height / 2))
+    else:
+        def update_avo():
+            pass
 
     # call back functions
     def backus_callback(attr, old, new):
@@ -1159,21 +1219,24 @@ def compare_synth_with_seismic(
             vp_orig.values, vs_orig.values, rho_orig.values,
             depth, new, step
         )
+        update_avo()
 
     def freq_callback(attr, old, new):
         _amp = get_amp_cds(backus_slider.value, new)
         amp_cds.data['value'] = [_amp.T]
+        update_avo()
 
     def shift_callback(attr, old, new):
         _shifted_data = np.roll(orig_seismic_values, int(new/step), 0)
         data_cds.data['value'] = [_shifted_data]
+        update_avo()
 
     #
     # Set up the callback function based on which columns we are plotting
     #
     args_dict = dict(ba=backus_slider, freq=freq_slider,
-                     ai_axis=grid.children[ai_idx][0].xaxis[0],
-                     ai_legend=grid.children[ai_idx][0].legend[0],
+                     ai_axis=_gp.children[ai_idx][0].xaxis[0],
+                     ai_legend=_gp.children[ai_idx][0].legend[0],
                      # well_synth_axis=grid.children[well_synth_idx][0].xaxis[0]
                      )
 
@@ -1187,12 +1250,12 @@ def compare_synth_with_seismic(
     """
 
     if not ignore_well_synth:
-         args_dict['well_synth_axis'] = grid.children[well_synth_idx][0].xaxis[0]
+         args_dict['well_synth_axis'] = _gp.children[well_synth_idx][0].xaxis[0]
          _legend_code += """  well_synth_axis.axis_label = 'Synth. ba: ' + _ba + 'm, f: ' + _freq + 'Hz: avo';
          """
 
     if seismic_traces is not None:
-        args_dict['seismic_legend'] = grid.children[seismic_idx][0].legend[0]
+        args_dict['seismic_legend'] = _gp.children[seismic_idx][0].legend[0]
         args_dict['shift'] = shift_slider
 
         _legend_code += """ const _shift = shift.value;
@@ -1201,7 +1264,7 @@ def compare_synth_with_seismic(
         """
 
     if laminar_model is not None:
-        args_dict['model_axis'] = grid.children[model_synth_idx][0].xaxis[0]
+        args_dict['model_axis'] = _gp.children[model_synth_idx][0].xaxis[0]
         # args_dict['case'] = case_selector  # THIS DOES NOT WORK!
         args_dict['case_sel'] = case_selector
 
@@ -1258,6 +1321,8 @@ def compare_synth_with_seismic(
                 # print(image_renderers[0].glyph.dh)
                 # print(total_cds_thickness(cds_m))
 
+            update_avo()
+
         model_controls.children[2].on_click(update_m_function)
         # update_m.on_click(update_m_function)
         # update_m.js_on_change('value', legend_callback)
@@ -1267,10 +1332,13 @@ def compare_synth_with_seismic(
         case_selector.js_on_change('value', legend_callback)
 
 
-    return (grid, backus_slider, freq_slider, shift_slider, data_table, color_amp_factor,
-            # lf_table, add_row, delete_row, update, save,
-            lf_table, lf_controls,
-            _model_table, model_controls, case_selector)
+    output = (grid, backus_slider, freq_slider, shift_slider, data_table, color_amp_factor,
+              # lf_table, add_row, delete_row, update, save,
+              lf_table, lf_controls,
+              _model_table, model_controls, case_selector)
+    if avo_analysis:
+        output = output + (points_table, avo_figure)
+    return output
 
 
 def interactive_edits(well: cw.Well,
