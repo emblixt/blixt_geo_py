@@ -107,21 +107,12 @@ class TestCases(unittest.TestCase):
         c2 = LogColumn('c2', lines=[line2])
         c1 = LogColumn('c1', lines=[line2, line3], rel_width=2)
         lp.columns = [c2, c1]
-        print(common_cds.data.keys())
         grid = lp.draw()
-        table, table_buttons, apply_mask, reset_mask = lp.add_cutoffs_table(
-            common_cds=common_cds, cutoffs=cutoffs)
+        table = lp.add_cutoffs_table(common_cds=common_cds, cutoffs=cutoffs)
         if unit_test:
-            show(
-                row(
-                    grid, column(
-                        table,
-                        row(table_buttons, apply_mask, reset_mask)
-                    )
-                )
-            )
+            show(row(grid, table))
         else:
-            return grid, table, table_buttons, apply_mask, reset_mask
+            return grid, table
 
     def test_add_settings(self):
         _, line1, line2, line3, _, _ = make_test_data()
@@ -176,20 +167,74 @@ class TestCases(unittest.TestCase):
         well, cutoffs = make_well_data()
         column_content = [['vsh'], ['phie'], ['vp_dry', 'vp_sg08']]
         well_plot = WellPlotter(well, column_content)
-        table, table_buttons, apply_mask, reset_mask = well_plot.add_cutoffs_table(cutoffs)
         grid = well_plot.draw()
+        table = well_plot.add_cutoffs_table(cutoffs)
         if unit_test:
-            show(
-                row(
-                    grid, column(
-                        table,
-                        row(table_buttons, apply_mask, reset_mask)
-                    )
-                )
-            )
+            show(row(grid, table))
             return None
         else:
-            return grid, table, table_buttons, apply_mask, reset_mask
+            return grid, table
+
+    def test_classification_table(self):
+        # The rules of the classification table mask the data of all logs, in the browser, and the full curves are
+        # shown dimmed below
+        from bokeh.models import CustomJS, DataTable, GlyphRenderer
+        from bokeh.models.glyphs import Line as LineGlyph
+        from blixt_geo_py.core.core import CutoffRule, Cutoffs
+        from blixt_geo_py.plotting.log_plotter import add_classification_table, get_grid_plot
+        well, cutoffs = make_well_data()
+        well_plot = WellPlotter(well, [['vsh'], ['phie'], ['vp_dry', 'vp_sg08']])
+        layout = well_plot.draw(title=well.name)
+        original = {_k: np.array(_v, dtype=float) for _k, _v in well_plot.cds.data.items()
+                    if np.issubdtype(np.asarray(_v).dtype, np.number)}
+        # Add a rule in km/s, to test the conversion to the units of the log (m/s)
+        rules = Cutoffs(cutoffs.cutoffs + [CutoffRule('vp_dry', '<', Q_(5., 'km/s'), name='Fast')])
+        table = well_plot.add_cutoffs_table(rules)
+
+        data_table = [_c for _c in table.children if isinstance(_c, DataTable)][0]
+        rules_cds = data_table.source
+        self.assertEqual(len(rules.cutoffs), len(rules_cds.data['use']))
+        # No rule is used to start with, so the data is not changed
+        self.assertFalse(any(rules_cds.data['use']))
+        for _k, _v in original.items():
+            np.testing.assert_array_equal(_v, np.array(well_plot.cds.data[_k], dtype=float), _k)
+
+        # Each line gets a dimmed copy of the full curve, below it, hidden until a rule is used
+        figures = [_c[0] for _c in get_grid_plot(layout).children]
+        lines = [_r for _f in figures for _r in _f.renderers
+                 if isinstance(_r, GlyphRenderer) and isinstance(_r.glyph, LineGlyph)]
+        data_lines = [_r for _r in lines if _r.data_source is well_plot.cds]
+        dimmed = [_r for _r in lines if _r.data_source is not well_plot.cds]
+        self.assertEqual(4, len(data_lines))
+        self.assertEqual(len(data_lines), len(dimmed))
+        self.assertTrue(all(_r.level == 'underlay' and not _r.visible for _r in dimmed))
+        self.assertListEqual(sorted(_r.glyph.x for _r in data_lines), sorted(_r.glyph.x for _r in dimmed))
+        # A line on an extra x range (the second log of a column) keeps its x range
+        self.assertListEqual(sorted(_r.x_range_name for _r in data_lines), sorted(_r.x_range_name for _r in dimmed))
+
+        # The mask is applied in the browser, whenever a rule is changed, added or deleted
+        callbacks = [_c for _event in ['patching', 'change:data']
+                     for _c in rules_cds.js_property_callbacks.get(_event, []) if isinstance(_c, CustomJS)]
+        self.assertEqual(2, len(callbacks))
+        apply_rules = callbacks[0]
+        self.assertIs(well_plot.cds, apply_rules.args['data'])
+        self.assertListEqual(['depth'], apply_rules.args['y_columns'])
+        # The limits are converted to the units of the logs: km/s to m/s
+        # (the table writes the units of the rules like pint does, e.g. 'km / s')
+        conversions = {(_c[0], _c[1]): (_c[2], _c[3]) for _c in apply_rules.args['conversions']}
+        self.assertIn('km / s', rules_cds.data['units'])
+        self.assertAlmostEqual(1000., conversions[('vp_dry', 'km / s')][1])
+        self.assertAlmostEqual(0., conversions[('vp_dry', 'km / s')][0])
+        self.assertAlmostEqual(1., conversions[('vp_dry', 'm / s')][1])
+        # Dimensionless limits are used as they are for fractions
+        self.assertEqual((0., 1.), conversions[('phie', '')])
+        # A unit of another dimension can't be converted, so a rule using it is ignored
+        self.assertNotIn(('phie', 'm / s'), conversions)
+
+        # The lines to mask are found in the plot when they share one data source
+        add_classification_table(well_plot.draw(), cutoffs)
+        with self.assertRaises(RuntimeError):
+            WellPlotter(well, [['vsh']]).add_cutoffs_table(cutoffs)  # before draw()
 
     def test_well_plotter_with_settings(self):
         well, cutoffs = make_well_data()

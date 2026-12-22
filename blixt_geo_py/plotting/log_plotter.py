@@ -311,69 +311,41 @@ class LogPlotter:
             self,
             common_cds: ColumnDataSource,
             cutoffs: Cutoffs | None = None,
-            width: int | None = None):
+            width: int | None = None,
+            grid=None):
         """
+        Adds a table of classification rules (cutoffs) that masks the data of all the lines in the plot, see
+        add_classification_table(). The masked data is shown dimmed, and the plot updates as soon as a rule is
+        changed, in the browser.
+
+        Call it after draw(): the plot of the last draw() (or draw_ext_toolbar()) is used, unless grid is given.
 
         :param common_cds:
             ColumnDataSource
             One common CDS for all line objects in the plot.
-            Must have a field called 'mask'
             To create a cutoff, the mask can be dependent on the data in the other columns too.
             To make this work, we need to have a CDS which is common for all Lines in the LogPlotter
         :param cutoffs:
             Cutoffs
-            Object containing the rules used for masks and classification
+            Object containing the rules used for masks and classification. None gives an empty table
         :param width:
             int
+        :param grid:
+            The plot from draw(). Default is the plot of the last draw()
         :return:
+            bokeh column layout with the table, its buttons and a status line
         """
-        from bokeh.models import Button, Div
-        from blixt_geo_py.core.core import ClassificationTable
-
-        # Save a copy of the original common_cds which we can use to restore the data after applying cutoffs
-        self.original_cds = ColumnDataSource(dict(deepcopy(common_cds.data)))
-
-        if cutoffs is not None:
-            _cutoffs_table = ClassificationTable(rules=cutoffs.cutoffs, width=width)
-        else:
-            _cutoffs_table = None
-
-        # Initialize the Cutoffs table and its controls
-        if _cutoffs_table is not None:
-            table_cds = _cutoffs_table.cds
-            table, table_buttons = _cutoffs_table.draw(table_cds, parameters=self.logs, units=self.units)
-        else:
-            table_cds = None
-            table, table_buttons = [Div(text='', width=10, height=10)]*2
-        def apply_mask_function():
-            _data = dict(common_cds.data)
-            if _cutoffs_table is not None and table_cds is not None:
-                _mask_ct = _cutoffs_table.create_mask(table_cds, common_cds, verbose=True)
-                _active_cutoffs = _cutoffs_table.active_cutoffs(table_cds)
-                print('XXX: Trying to apply mask using: ', _active_cutoffs)
-            else:
-                _mask_ct = np.ones(len(common_cds.data['mask']), dtype=bool)
-                print('XXX: Trying to apply mask with all data unmasked')
-
-            for _key in list(_data.keys()):
-                if _key == 'mask':
-                    continue
-                _data[_key][~_mask_ct] = np.nan
-            common_cds.data = _data
-
-        def reset_mask_function():
-            common_cds.data = dict(deepcopy(self.original_cds.data))
-
-        # Add buttons that applies and resets the mask
-        apply_mask = Button(label='Apply masks', button_type='success')
-        apply_mask.on_click(apply_mask_function)
-        reset_mask = Button(label='Reset masks', button_type='success')
-        reset_mask.on_click(reset_mask_function)
-        # This is a test to see if reset_mask can update the plot
-        # reset_mask.js_on_click(CustomJS(args=args_dict, code=self.js_code()))
-        # table_cds.js_on_change('patching', CustomJS(code="""console.log('Change in Common CDS');"""))
-
-        return table, table_buttons, apply_mask, reset_mask
+        if grid is None:
+            grid = getattr(self, '_last_drawn', None)
+        if grid is None:
+            raise RuntimeError('Call draw() before add_cutoffs_table(), or give the plot as grid')
+        # The units of each log, from the templates of the lines, to convert the limits of the rules
+        log_units = {}
+        for _column in self.columns:
+            for _line in _column.lines:
+                if _line.units:
+                    log_units[_line.x] = _line.units
+        return add_classification_table(grid, cutoffs, data_cds=common_cds, log_units=log_units, width=width)
 
     def draw(self, title: str | None = None) -> GridPlot | Column:
         """
@@ -406,6 +378,8 @@ class LogPlotter:
 
         _grid_plot = gridplot([[_child for _child in children]],
                         toolbar_location='right', merge_tools=True)
+        # Used by add_cutoffs_table(), which adds to the plot
+        self._last_drawn = _grid_plot
 
         if title is None:
             return _grid_plot
@@ -481,6 +455,8 @@ class LogPlotter:
         from bokeh.plotting import Row
 
         final_layout = row(grid, master_fig.toolbar)
+        # Used by add_cutoffs_table(), which adds to the plot
+        self._last_drawn = grid
 
         if title is None:
             return final_layout
@@ -796,8 +772,22 @@ class WellPlotter(LogPlotter):
         self.log_types = {_log.name: _log.log_type for _log in (well.logs or []) if _log.log_type is not None}
 
 
-    def add_cutoffs_table(self, cutoffs: Cutoffs | None = None, width: int | None = None):
-        return super().add_cutoffs_table(self.cds, cutoffs, width)
+    def add_cutoffs_table(self, cutoffs: Cutoffs | None = None, width: int | None = None, grid=None):
+        """
+        Adds a table of classification rules (cutoffs) that masks the data of all logs in the plot. The masked data
+        is shown dimmed, and the plot updates in the browser as soon as a rule is changed. Call it after draw()
+
+        :param cutoffs:
+            Cutoffs
+            The rules to start with. None gives an empty table, where rules can be added
+        :param width:
+            int
+        :param grid:
+            The plot from draw(). Default is the plot of the last draw()
+        :return:
+            bokeh column layout with the table, its buttons and a status line
+        """
+        return super().add_cutoffs_table(self.cds, cutoffs, width, grid=grid)
 
     def link_templates(self, grid: gridplot, log_cds: ColumnDataSource, log_types: dict | None = None):
         """
@@ -1229,6 +1219,259 @@ def link_shown_intervals(intervals_cds: ColumnDataSource, strati_cds: ColumnData
     """)
     intervals_cds.js_on_change('patching', to_strat)
     strati_cds.js_on_change('patching', to_intervals)
+
+
+def _unit_conversions(parameters: list, log_units: dict | None, units: list) -> list:
+    """
+    For add_classification_table(): how to convert a rule limit given in one of the units to the units of each log,
+    as [log, unit, a, b], so that  limit_in_log_units = a + b * limit.
+    A pair that can't be converted (different dimensions) is left out, and a rule using it is then ignored.
+    Without log_units, all limits are used as they are (a = 0, b = 1)
+    """
+    from blixt_geo_py import Q_
+    if log_units is None:
+        return []
+    dimensionless = {'', 'fract', 'fraction', 'frac', 'dimensionless'}
+    conversions = []
+    for _log in parameters:
+        _lu = log_units.get(_log)
+        if _lu is None:
+            # Unknown units of the log: use the limits as they are
+            conversions += [[_log, _u, 0., 1.] for _u in units]
+            continue
+        for _u in units:
+            try:
+                _a = Q_(0., _u).to(_lu).magnitude
+                _b = Q_(1., _u).to(_lu).magnitude - _a
+                conversions.append([_log, _u, float(_a), float(_b)])
+            except Exception:
+                if _u == _lu or (_u in dimensionless and _lu in dimensionless):
+                    conversions.append([_log, _u, 0., 1.])
+    return conversions
+
+
+def add_classification_table(_p,
+                             cutoffs=None,
+                             data_cds: ColumnDataSource | None = None,
+                             log_units: dict | None = None,
+                             width: int | None = None,
+                             dim_color: str = 'lightgray') -> Column:
+    """
+    Adds a table of classification rules (cutoffs, e.g. vcl < 0.5 and phie > 0.1) to a log plot, which masks the data
+    of all the lines in the plot, like the ClassificationTable of the CrossPlotter.
+
+    The rules that are ticked in the 'Use as cutoff' column are combined (AND), and evaluated at each depth sample. The
+    lines then only show the samples that pass all of them, on top of a dimmed (grey) copy of the full curves. Rules
+    can be edited, added and deleted in the table. Everything runs in the browser, so it updates as soon as a rule
+    is changed, also in a static html page.
+
+    :param _p:
+        The plot, e.g. the gridplot, or the layout with a title, from LogPlotter.draw() or WellPlotter.draw()
+    :param cutoffs:
+        The rules shown in the table to start with, as a Cutoffs object, a list of CutoffRule, or a
+        ClassificationTable. None gives an empty table, where rules can be added
+    :param data_cds:
+        ColumnDataSource
+        The data of the lines that are masked. All the columns of the plot must share it, so that a rule on one log
+        masks the data in all columns (as in WellPlotter). Default is the data source of the lines in the plot, when
+        they share one
+    :param log_units:
+        dict
+        Units of each log, e.g. {'vcl': 'fraction', 'vp': 'm/s'}, used to convert the limits of the rules, which are
+        given in the units of the Units column. Without it, the limits are used as they are
+    :param width:
+        int
+        Width of the table in pixels
+    :param dim_color:
+        str
+        Color of the dimmed copy of the curves, shown when any rule is used
+    :return:
+        bokeh column layout with the title, the table, the Add / Delete buttons, and a line telling which rules are
+        used (or ignored, e.g. for units that don't match the log)
+    """
+    from bokeh.models import Button, GlyphRenderer
+    from bokeh.models.glyphs import Line as LineGlyph
+    from blixt_geo_py.core.core import ClassificationTable, Cutoffs
+
+    grid = get_grid_plot(_p)
+    if width is None:
+        width = 600
+
+    if isinstance(cutoffs, ClassificationTable):
+        table = cutoffs
+    else:
+        if isinstance(cutoffs, Cutoffs):
+            cutoffs = cutoffs.cutoffs
+        table = ClassificationTable(rules=list(cutoffs or []), width=width)
+
+    # The line renderers of the plot, and the data source they share
+    figures = [_child[0] for _child in grid.children]
+    line_renderers = [(_f, _r) for _f in figures for _r in _f.renderers
+                      if isinstance(_r, GlyphRenderer) and isinstance(_r.glyph, LineGlyph)
+                      and isinstance(_r.data_source, ColumnDataSource)]
+    if data_cds is None:
+        sources = []
+        for _, _r in line_renderers:
+            if _r.data_source not in sources:
+                sources.append(_r.data_source)
+        if len(sources) != 1:
+            raise ValueError('The lines of the plot use {} data sources: give the one to mask with data_cds'.format(
+                len(sources)))
+        data_cds = sources[0]
+    line_renderers = [(_f, _r) for _f, _r in line_renderers if _r.data_source is data_cds]
+    if len(line_renderers) == 0:
+        raise ValueError('No lines in the plot use the given data_cds')
+
+    # The depth (y) columns are never masked
+    y_columns = sorted({_r.glyph.y for _, _r in line_renderers if isinstance(_r.glyph.y, str)})
+    parameters = [_k for _k in data_cds.data if _k not in y_columns and _k != 'mask'
+                  and len(data_cds.data[_k]) > 0 and np.issubdtype(np.asarray(data_cds.data[_k]).dtype, np.number)]
+
+    rules_cds = table.cds
+    units = sorted({str(_u) for _u in rules_cds.data['units'] if _u is not None} |
+                   {str(_u) for _u in (log_units or {}).values() if _u is not None} | {''})
+    conversions = _unit_conversions(parameters, log_units, units)
+
+    # An unchanging copy of the data, from which the mask is calculated, and which the dimmed curves show
+    full_cds = ColumnDataSource(data={_k: deepcopy(_v) for _k, _v in data_cds.data.items()})
+    dimmed = []
+    for _f, _r in line_renderers:
+        _kwargs = {}
+        if _r.x_range_name != 'default':
+            _kwargs['x_range_name'] = _r.x_range_name
+        dimmed.append(_f.line(x=_r.glyph.x, y=_r.glyph.y, source=full_cds, line_color=dim_color,
+                              line_width=_r.glyph.line_width, level='underlay', visible=False, **_kwargs))
+
+    title = Div(text="""<div style="font-size:12px; font-weight:600; margin-bottom:0px; text-align:center">
+                        Classifications (cutoffs)</div>""")
+    status = Div(text='', width=width)
+    data_table = DataTable(source=rules_cds, columns=table.table_columns(parameters, units), editable=True,
+                           width=width, height=table.height + 50, index_position=-1, index_header='index')
+
+    apply_rules = CustomJS(
+        args=dict(rules=rules_cds, data=data_cds, full=full_cds, dimmed=dimmed, y_columns=y_columns,
+                  conversions=conversions, convert=log_units is not None, status=status),
+        code="""
+        const rd = rules.data;
+        const conv = new Map(conversions.map((c) => [c[0] + '|' + c[1], [c[2], c[3]]]));
+        const used = [];
+        const ignored = [];
+        for (let i = 0; i < rd['use'].length; i++) {
+            if (!rd['use'][i]) {
+                continue;
+            }
+            const param = rd['log'][i];
+            const text = param + ' ' + rd['operator'][i] + ' ' + rd['limits'][i] + ' ' + (rd['units'][i] ?? '');
+            let limits = String(rd['limits'][i]).split(',').map((s) => parseFloat(s));
+            const ab = convert ? conv.get(param + '|' + (rd['units'][i] ?? '')) : [0, 1];
+            if (!(param in full.data) || ab === undefined || limits.length == 0 || limits.some((v) => !isFinite(v))
+                    || (rd['operator'][i] == '><' && limits.length % 2 != 0)) {
+                ignored.push(text);
+                continue;
+            }
+            limits = limits.map((v) => ab[0] + ab[1] * v);
+            used.push({param: param, op: rd['operator'][i], limits: limits, text: text});
+        }
+
+        const n = full.data[y_columns[0]].length;
+        const keep = new Array(n).fill(true);
+        for (const rule of used) {
+            const col = full.data[rule.param];
+            const [l0, l1] = rule.limits;
+            for (let k = 0; k < n; k++) {
+                if (!keep[k]) {
+                    continue;
+                }
+                const v = col[k];
+                let ok;
+                switch (rule.op) {
+                    case '<': ok = v < l0; break;
+                    case '<=': ok = v <= l0; break;
+                    case '>': ok = v > l0; break;
+                    case '>=': ok = v >= l0; break;
+                    case '==': ok = v == l0; break;
+                    case '!=': ok = v != l0; break;
+                    case '><':
+                        ok = false;
+                        for (let p = 0; p + 1 < rule.limits.length; p += 2) {
+                            if (v >= rule.limits[p] && v <= rule.limits[p + 1]) {
+                                ok = true;
+                                break;
+                            }
+                        }
+                        break;
+                    default: ok = true;
+                }
+                keep[k] = ok;
+            }
+        }
+
+        const new_data = {};
+        for (const key of Object.keys(full.data)) {
+            const col = full.data[key];
+            if (key == 'mask') {
+                new_data[key] = keep.slice();
+            } else if (used.length > 0 && !y_columns.includes(key) && col.length > 0
+                       && (ArrayBuffer.isView(col) || typeof col[0] === 'number')) {
+                const masked = new Float64Array(n);
+                for (let k = 0; k < n; k++) {
+                    masked[k] = keep[k] ? col[k] : NaN;
+                }
+                new_data[key] = masked;
+            } else {
+                new_data[key] = col;
+            }
+        }
+        data.data = new_data;
+        for (const r of dimmed) {
+            r.visible = used.length > 0;
+        }
+        let txt = used.length > 0 ? 'Showing the data where: ' + used.map((r) => r.text).join(' AND ')
+                                  : 'No cutoffs used: all data is shown';
+        if (ignored.length > 0) {
+            txt += '<br><span style="color:#b00">Ignored (check the parameter, units and limits): '
+                   + ignored.join(', ') + '</span>';
+        }
+        status.text = '<div style="font-size:11px">' + txt + '</div>';
+    """)
+    rules_cds.js_on_change('patching', apply_rules)
+    rules_cds.js_on_change('data', apply_rules)
+
+    # Add and delete rules in the browser
+    add_row = Button(label='Add rule', button_type='success')
+    add_row.js_on_click(CustomJS(args=dict(rules=rules_cds, parameters=parameters,
+                                           log_units=log_units or {}), code="""
+        const param = parameters.length > 0 ? parameters[0] : '';
+        const unit = (log_units instanceof Map ? log_units.get(param) : log_units[param]) ?? '';
+        const data = {};
+        for (const key of Object.keys(rules.data)) {
+            data[key] = Array.from(rules.data[key]);
+        }
+        data['use'].push(false);
+        data['name'].push('Class ' + (data['name'].length + 1));
+        data['log'].push(param);
+        data['units'].push(unit);
+        data['operator'].push('>');
+        data['limits'].push('0');
+        rules.data = data;
+    """))
+    delete_rows = Button(label='Delete selected rules', button_type='warning')
+    delete_rows.js_on_click(CustomJS(args=dict(rules=rules_cds), code="""
+        const selected = new Set(rules.selected.indices);
+        if (selected.size == 0) {
+            return;
+        }
+        const data = {};
+        for (const key of Object.keys(rules.data)) {
+            data[key] = Array.from(rules.data[key]).filter((v, i) => !selected.has(i));
+        }
+        rules.selected.indices = [];
+        rules.data = data;
+    """))
+
+    # The status line from the start (no rule is used to start with)
+    status.text = '<div style="font-size:11px">No cutoffs used: all data is shown</div>'
+    return column(title, data_table, row(add_row, delete_rows), status)
 
 
 def get_grid_plot(layout: LayoutDOM) -> GridPlot | LayoutDOM:
