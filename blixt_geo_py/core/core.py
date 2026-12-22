@@ -1822,25 +1822,81 @@ class WorkingIntervalsTable:
 
         return _mask
 
+    @staticmethod
+    def color_formatter():
+        """
+        Formatter that colors a cell by the value of the 'color' column of its row.
+        Shared by the working intervals table and the stratigraphy table of add_strat_table() in log_plotter.py
+        """
+        from bokeh.models import HTMLTemplateFormatter
+        return HTMLTemplateFormatter(template="""
+                <div style="background:<%=
+                    (function color_from_val(){
+                        return(color)
+                        }()) %>;
+                    color: white">
+                <%= value %>
+                </div>
+            """)
+
+    def well_intervals(self, well_name: str, cds: ColumnDataSource | None = None) -> dict:
+        """
+        Returns the intervals of one well, as used by add_strat_table() in log_plotter.py (one item per occurrence of
+        each interval, see Intervals.get_intervals_dict()), where 'visible' follows the 'use' (Show) column of this
+        table.
+
+        :param well_name:
+            str
+        :param cds:
+            ColumnDataSource
+            The cds of this table. Default is self.cds
+        :return:
+            dict with 'well', 'name', 'top', 'base', 'level', 'color', 'source', 'visible' and 'note'
+        """
+        if cds is None:
+            cds = self.cds
+        _use = {_n: bool(_u) for _n, _u in zip(cds.data['name'], cds.data['use'])}
+        _dict = self.intervals.get_intervals_dict(well_name)
+        _dict['visible'] = [_use.get(_n, True) for _n in _dict['name']]
+        return _dict
+
+    @staticmethod
+    def strat_table_columns(names: list) -> list:
+        """
+        Columns of the stratigraphy table of one well, drawn by add_strat_table() in log_plotter.py, with one row per
+        occurrence of each interval. The Show, Stratigraphy, Level and Color columns are the same as in the working
+        intervals table (see table_columns())
+
+        :param names:
+            list of str
+            Interval names offered by the Stratigraphy drop down
+        """
+        from bokeh.models import (SelectEditor, StringEditor, StringFormatter, IntEditor, NumberEditor, TableColumn,
+                                  CheckboxEditor)
+        line_widths = ['1', '2', '3', '4', '5']
+        line_styles = ['solid', 'dashed', 'dotted', 'dotdash', 'dashdot']
+        return [
+            TableColumn(field='visible', title='Show', editor=CheckboxEditor(), width=30),
+            TableColumn(field='name', title='Stratigraphy', editor=SelectEditor(options=names),
+                        formatter=StringFormatter(font_style='bold')),
+            TableColumn(field='level', title='Level', editor=IntEditor(step=1), width=30),
+            TableColumn(field='top', title='Top [m MD]', editor=NumberEditor()),
+            TableColumn(field='base', title='Base [m MD]', editor=NumberEditor()),
+            TableColumn(field='color', title='Color', editor=StringEditor(),
+                        formatter=WorkingIntervalsTable.color_formatter()),
+            TableColumn(field='line_style', title='Line style', editor=SelectEditor(options=line_styles)),
+            TableColumn(field='line_width', title='Line width', editor=SelectEditor(options=line_widths), width=30),
+            TableColumn(field='font_size', title='Font size', editor=StringEditor())
+        ]
+
     def table_columns(self):
         """
         Creates the columns that the table should use
         :return:
         """
-        from bokeh.models import (SelectEditor, StringEditor, StringFormatter, IntEditor, TableColumn, CheckboxEditor,
-                                  HTMLTemplateFormatter)
+        from bokeh.models import (SelectEditor, StringEditor, StringFormatter, IntEditor, TableColumn, CheckboxEditor)
 
-        # Try to color the cells of the 'color' column by their value
-        colored_cell_template = """
-                <div style="background:<%= 
-                    (function color_from_val(){
-                        return(color)
-                        }()) %>; 
-                    color: white"> 
-                <%= value %>
-                </div>
-            """
-        formatter = HTMLTemplateFormatter(template=colored_cell_template)
+        formatter = self.color_formatter()
         table_columns = [
             TableColumn(field='use', title='Show',
                         editor=CheckboxEditor(),

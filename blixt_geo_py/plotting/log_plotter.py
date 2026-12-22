@@ -1001,19 +1001,22 @@ def add_color_amp(_p):
 
 
 def add_strat_table(_p: bokeh.plotting.figure,
-                    stratigraphy: dict,
+                    stratigraphy,
                     width: int | None = None,
-                    column_index: int | None = None) -> bokeh.models.DataTable:
+                    column_index: int | None = None,
+                    well_name: str | None = None) -> bokeh.models.DataTable:
     """
-    Adds the stratigraphic levels in the stratigraphy dictionary to the plot, and adds a table that
-    control them.
+    Adds the stratigraphic levels (working intervals) of one well to the plot, and returns a table that controls them.
+    The table shares its Show, Stratigraphy, Level and Color columns with the WorkingIntervalsTable in core.py.
+
     :param _p:
-        Figure to add the stratigraphy too
+        Figure to add the stratigraphy too, e.g. the gridplot, or the layout with a title, from LogPlotter.draw()
     :param stratigraphy:
-        Dictionary with at least these key : value pairs:
+        One of:
+        - dict, with at least these key : value pairs:
             'name' : list with the name of each level
             'top' : list of depths [m MD] to the top of each level
-        Optional key : value pairs
+          Optional key : value pairs
             'base' : List of depths [m MD] to the base of each level
             'visible' : List of bool
             'level' : List of levels (e.g. 'Group', 'Formation', 'Member')
@@ -1021,48 +1024,68 @@ def add_strat_table(_p: bokeh.plotting.figure,
             'line_style' :
             'line_width' : List of integers
             'font_size' : List of strings, e.g. ['10px', ...]
+          e.g. Intervals.get_intervals_dict(well_name)
+        - Intervals (blixt_geo_py.core.core), together with well_name
+        - WorkingIntervalsTable (blixt_geo_py.core.core), together with well_name. The Show checkboxes are then linked
+          both ways with the 'use' (Show) column of that table: switching an interval off in one of them switches it
+          off in the other, and in every other plot linked to the same table, e.g. the CrossPlotter that the table
+          belongs to (CrossPlotter.interval_table, applied with its 'Apply masks' button). The intervals start with
+          the Show state of the table. This runs in the browser, so it also works in a static html page
     :param width:
         width in pixels
     :param column_index:
         int or None
         The figure _p has several columns, or children. If column_index is not None, it plots the graphical
         visualization of intervals (colored rectangles) in this column
+    :param well_name:
+        str
+        Name of the well, needed when stratigraphy is an Intervals or a WorkingIntervalsTable
     :return:
+        DataTable
     """
+    from blixt_geo_py.core.core import Intervals, WorkingIntervalsTable
+
+    linked_table = None
+    if isinstance(stratigraphy, (Intervals, WorkingIntervalsTable)):
+        if well_name is None:
+            raise ValueError('well_name is needed when the stratigraphy is given as {}'.format(
+                type(stratigraphy).__name__))
+        if isinstance(stratigraphy, WorkingIntervalsTable):
+            linked_table = stratigraphy
+            stratigraphy = linked_table.well_intervals(well_name)
+        else:
+            stratigraphy = stratigraphy.get_intervals_dict(well_name)
+    elif isinstance(stratigraphy, dict):
+        # A copy, so that the default values added below don't change the caller's dictionary
+        stratigraphy = dict(stratigraphy)
+    else:
+        raise TypeError('stratigraphy must be a dict, an Intervals or a WorkingIntervalsTable, not {}'.format(
+            type(stratigraphy).__name__))
+
     # _p can be the column layout returned by LogPlotter.draw() when it is given a title
     _p = get_grid_plot(_p)
     if width is None:
         width = 600
     code = """
-        //Try to loop over all spans 
+        //Try to loop over all spans
         const data = source.data;
         const mid_points = new Float64Array(data['top'].length);
         const heights = new Float64Array(data['top'].length);
         for (var i = 0; i < spans.length; i++) {
-            const boolValue = data['visible'][i] === 1 ? true : false;
+            // The Show checkbox gives true / false, the initial data can also be 1 / 0
+            const boolValue = Boolean(data['visible'][i]);
             spans[i].location = data['top'][i];
             spans[i].line_color = data['color'][i];
             spans[i].visible = boolValue;
             spans[i].line_dash = data['line_style'][i];
-            spans[i].line_width = data['line_width'][i]; 
+            spans[i].line_width = data['line_width'][i];
             mid_points[i] = 0.5 * (data['top'][i] + data['base'][i])
             heights[i] = data['base'][i] - data['top'][i]
         };
         source.data['mid'] = mid_points
         source.data['height'] = heights
-        console.log('Data changed:', data['mid'][i]);
         source.change.emit();
         """
-    mid_point_func = """
-        // Find midpoint of each interval
-        const top = top_data;
-        const base = base_data;
-        const mid_point = new Float64Array(top.length);
-    for (var i = 0; i < top.length; i++) {
-        mid_point[i] = 0.5 * (top[i] + base[i])
-    };
-    return mid_point
-"""
     _necessary_keys = ['name', 'top']
     _optional_keys = ['base', 'visible', 'level', 'color', 'line_style', 'line_width', 'font_size']
     _current_keys = list(stratigraphy.keys())
@@ -1095,53 +1118,9 @@ def add_strat_table(_p: bokeh.plotting.figure,
     stratigraphy_frame = DataFrame(stratigraphy)
 
     names = [str(_n) for _n in sorted(stratigraphy_frame['name'].unique())]
-    levels = sorted(stratigraphy_frame['level'].unique())
-    line_widths = ['1', '2', '3', '4', '5']
-    line_styles = ['solid', 'dashed', 'dotted', 'dotdash', 'dashdot']
-
-    # Try to color the cells of the 'color' column by their value
-    template = """
-            <div style="background:<%= 
-                (function color_from_val(){
-                    return(color)
-                    }()) %>; 
-                color: white"> 
-            <%= value %>
-            </div>
-        """
-    formatter = HTMLTemplateFormatter(template=template)
-
-    table_columns = [
-        TableColumn(field='visible', title='Show',
-                    editor=CheckboxEditor(),
-                    width=30),
-        TableColumn(field='name', title='Stratigraphy',
-                    editor=SelectEditor(options=names),
-                    formatter=StringFormatter(font_style='bold')),
-        TableColumn(field='level', title='Level',
-                    editor=IntEditor(step=1),
-                    width=30),
-        TableColumn(field='top', title='Top [m MD]',
-                    editor=NumberEditor()),
-        TableColumn(field='base', title='Base [m MD]',
-                    editor=NumberEditor()),
-        TableColumn(field='color', title='Color',
-                    editor=StringEditor(),
-                    formatter=formatter),
-        TableColumn(field='line_style', title='Line style',
-                    editor=SelectEditor(options=line_styles)),
-        TableColumn(field='line_width', title='Line width',
-                    # editor=IntEditor()),
-                    editor = SelectEditor(options=line_widths),
-                    width=30),
-        TableColumn(field='font_size', title='Font size',
-                    editor=StringEditor())
-
-    ]
+    table_columns = WorkingIntervalsTable.strat_table_columns(names)
 
     strati_cds = ColumnDataSource(stratigraphy_frame)
-
-    # mid_point = CustomJSTransform(func=mid_point_func)  # the bokeh transform method seems to only handle one input variable!
 
     def spans():
         _tmp = []
@@ -1149,7 +1128,8 @@ def add_strat_table(_p: bokeh.plotting.figure,
             _tmp.append(Span(location=strati_cds.data['top'][_i], dimension='width',
                              line_width=strati_cds.data['line_width'][_i],
                              line_dash=strati_cds.data['line_style'][_i],
-                             line_color=strati_cds.data['color'][_i]))
+                             line_color=strati_cds.data['color'][_i],
+                             visible=bool(strati_cds.data['visible'][_i])))
         return _tmp
 
     def strati_units():
@@ -1157,22 +1137,16 @@ def add_strat_table(_p: bokeh.plotting.figure,
             for _i, _name in enumerate(strati_cds.data['name']):
                 glyph = Rect(x="level", y="mid", width=1, height="height", angle=0, fill_color="color",
                              fill_alpha='visible', line_width=0.)
-                # glyph = Rect(x=0, y=transform('top', 'base'), width=10, height=100, angle=0, fill_color="color")
                 _p.children[column_index][0].add_glyph(strati_cds, glyph)
             _p.children[column_index][0].xgrid.grid_line_color = None
 
     strati_units()
 
     # Add text
-
-    # Tried to hide texts that overlap
-    # _l = strati_cds.data['level']
-    # _text_alpha = [float(_l[_i] != _l[_i + 1]) for _i in range(len(_l) - 1)] + [1.]
     # When the intervals are drawn in the first column, the names are written in their boxes below instead
     if column_index != 0:
         text_glyph = Text(x=_p.children[0][0].x_range.start, y='top',
                           text='name', text_font_size='font_size', text_alpha='visible')
-                          # text='name', text_font_size='font_size', text_alpha=_text_alpha)  # This didn't work, need to modify cds!
         _p.children[0][0].add_glyph(strati_cds, text_glyph)
     if column_index is not None:
         text_glyph = Text(x='level', y='mid',
@@ -1181,27 +1155,17 @@ def add_strat_table(_p: bokeh.plotting.figure,
                           angle=90., angle_units='deg')
         _p.children[column_index][0].add_glyph(strati_cds, text_glyph)
 
-    # text_glyph = None
     _spans = spans()
     for _span in _spans:
         for i, _child in enumerate(_p.children):
             _child[0].add_layout(_span)
-    #         if i == 0:
-    #             text_glyph = Text(x=_child[0].x_range.start, y='top',
-    #                               text='name', text_font_size='font_size', text_alpha='visible')
-    #             _child[0].add_glyph(strati_cds, text_glyph)
-    #     if column_index is not None:
-    #         for i, _child in enumerate(_p.children):
-    #             if i == column_index:
-    #                 text_glyph = Text(x='level', y='mid',
-    #                                   text='name', text_font_size='font_size', text_font_style='bold',
-    #                                   text_alpha='visible', text_align='center', text_baseline='middle',
-    #                                   angle=90., angle_units='deg')
-    #                 _child[0].add_glyph(strati_cds, text_glyph)
 
     span_callback = CustomJS(args=dict(source=strati_cds, spans=_spans), code=code)
 
     strati_cds.js_on_change('patching', span_callback)  # 'patching' is important!
+
+    if linked_table is not None:
+        link_shown_intervals(linked_table.cds, strati_cds)
 
     return DataTable(
         source=strati_cds,
@@ -1211,6 +1175,60 @@ def add_strat_table(_p: bokeh.plotting.figure,
         index_position=-1,
         index_header='row index',
         index_width=60)
+
+
+def link_shown_intervals(intervals_cds: ColumnDataSource, strati_cds: ColumnDataSource) -> None:
+    """
+    Links, both ways and in the browser, the 'use' (Show) column of a WorkingIntervalsTable cds (one row per interval
+    name) with the 'visible' (Show) column of a stratigraphy cds of add_strat_table() (one row per occurrence of each
+    interval in one well).
+
+    The changes are applied with patch(), as an edit in the table does, so that the other callbacks of the cds (e.g.
+    the update of the lines in the log plot) run, and the change reaches Python. Only values that differ are patched,
+    so the two callbacks don't trigger each other forever.
+    """
+    to_strat = CustomJS(args=dict(wis=intervals_cds, strat=strati_cds), code="""
+        const use = new Map();
+        for (let i = 0; i < wis.data['name'].length; i++) {
+            use.set(wis.data['name'][i], Boolean(wis.data['use'][i]));
+        }
+        const patches = [];
+        for (let j = 0; j < strat.data['name'].length; j++) {
+            const name = strat.data['name'][j];
+            if (use.has(name) && Boolean(strat.data['visible'][j]) !== use.get(name)) {
+                patches.push([j, use.get(name)]);
+            }
+        }
+        if (patches.length > 0) {
+            strat.patch({visible: patches});
+        }
+    """)
+    # The callbacks of a 'patching' event are not told which rows were changed, so the last known Show state of each
+    # row is kept (in the browser) to find them. This matters when an interval occurs more than once in the well
+    last_shown = [bool(_v) for _v in strati_cds.data['visible']]
+    to_intervals = CustomJS(args=dict(wis=intervals_cds, strat=strati_cds, last_shown=last_shown), code="""
+        const changed = new Map();
+        const visible = strat.data['visible'];
+        for (let j = 0; j < visible.length; j++) {
+            const now = Boolean(visible[j]);
+            if (now !== last_shown[j]) {
+                changed.set(strat.data['name'][j], now);
+                last_shown[j] = now;
+            }
+        }
+        const patches = [];
+        for (let i = 0; i < wis.data['name'].length; i++) {
+            const name = wis.data['name'][i];
+            if (changed.has(name) && Boolean(wis.data['use'][i]) !== changed.get(name)) {
+                patches.push([i, changed.get(name)]);
+            }
+        }
+        if (patches.length > 0) {
+            wis.patch({use: patches});
+        }
+    """)
+    intervals_cds.js_on_change('patching', to_strat)
+    strati_cds.js_on_change('patching', to_intervals)
 
 
 def get_grid_plot(layout: LayoutDOM) -> GridPlot | LayoutDOM:

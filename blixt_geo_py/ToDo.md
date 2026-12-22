@@ -36,7 +36,7 @@ Many functions could use a mask, and its description, as input. See blixt_rp.rp_
 
 Figure out why the LithoFluidsTable doesnt work in avo_chi_plotter.py
 
-Merge the WorkingIntervalsTable of core.py into the add_strat_table() in log_plotter.py
+~~Merge the WorkingIntervalsTable of core.py into the add_strat_table() in log_plotter.py~~ (add_strat_table() takes a dict, as before, an Intervals or a WorkingIntervalsTable, the last two with well_name=. With a WorkingIntervalsTable, e.g. CrossPlotter.interval_table, the Show checkboxes are linked both ways in the browser, see link_shown_intervals(). The table columns and the color formatter come from WorkingIntervalsTable.strat_table_columns() and color_formatter(). Test in test_log_plotter.test_strat_table_from_working_intervals)
 
 ~~Try to replace the python callback that is used for line adding / removal in the different Tables to a CustomJS callback~~
 
@@ -143,7 +143,7 @@ Collected on 2026-11-03. Each item gives the file (relative to this folder), the
 - `plotting/helpers.py:105`, plot_one_column(): fill_between only work when the templates of the data to plot contain min and max value limits
 - `plotting/helpers.py:128`, plot_one_column(): Now we take the first log of each log type, generalize this so that it by default takes the first, but can plot all or one specific
 - `plotting/helpers.py:664`, annotate_plot(): Remove the hardcoded cyclic coloring of intervals when needed
-- `plotting/log_plotter.py:884`, add_strat_table(): Rewrite to reuse the WorkingIntervalsTable class (see also 2025-11-10)
+- ~~`plotting/log_plotter.py:884`, add_strat_table(): Rewrite to reuse the WorkingIntervalsTable class (see also 2025-11-10)~~ Done, see 2025-11-10
 - `plotting/plot_logs.py:174`, plot_chi_rotation(): 1. Check that the logs have the same length and step. 2. The center of the Chi line must update after changing zoom or recalculating the EEI. 3. Create a Class for this. 4. Plot the uncertainty in log AI vs. log GI plot
 - `plotting/plot_logs.py:1295`, plot_trends(): We need a x0 for each log type
 - `rp/rp_core.py:17`, module level: Make sure that we are certain about the usage of confining and effective pressure, in the whole of rp_core.py (see also 2026-10-29)
@@ -200,7 +200,6 @@ Collected on 2026-11-03. Each item gives the file (relative to this folder), the
 - Setting the well style and working intervals is not working properly in CrossPlotter. Test it first to diagnose the problem, then we can try to fix it
 - The model synthetics doesn't update in compare_synth_with_seismic() when updating the wavelet central frequency 
 - Make sure all functions that display a bokeh DataTable can have a title. Then make that these titles are displayed wherever they are used. 
-- The Model Layers in 
 
 ### ~~Add AvoAnalyzer to compare_synth_with_seismic~~ (compare_synth_with_seismic(..., avo_analysis=True, extraction_points=None) returns (points_table, avo_figure) as two extra elements. Uses AvoAnalyzer.draw_sections() and extract_avo_from_figure() in core/seismic.py. Test in test_plot_logs.test_compare_seismic_avo_analysis)
 - ~~I would like to add AVO "extraction points" to the well synthetics column (well_synth_idx) of compare_synth_with_seis(), similar to how it is done in laminar_model() in PL1294S.py~~ (the grid is then drawn with draw_ext_toolbar(), and returned as Row(gridplot, toolbar))

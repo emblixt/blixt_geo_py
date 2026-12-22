@@ -255,3 +255,65 @@ class TestCases(unittest.TestCase):
         data_table = add_strat_table(layout,
                                      stratigraphy=wis.get_intervals_dict(well.name), width=800, column_index=1)
         show(column(layout, data_table))
+
+    def test_strat_table_from_working_intervals(self):
+        # add_strat_table() takes a dict, an Intervals or a WorkingIntervalsTable, and with the latter the Show
+        # checkboxes are linked with the working intervals table, e.g. the one of a CrossPlotter
+        from bokeh.models import CustomJS
+        from blixt_geo_py.core.core import Intervals, WorkingIntervalsTable
+        well, _ = make_well_data()
+        wis = Intervals()
+        wis.read_blixt_tops(project_table)
+
+        def plot():
+            return WellPlotter(well, [['vsh'], [], ['phie']], rel_widths=[1., 0.3, 1.]).draw(title=well.name)
+
+        as_dict = wis.get_intervals_dict(well.name)
+        keys = list(as_dict)
+        self.assertGreater(len(as_dict['name']), 1)
+        from_dict = add_strat_table(plot(), as_dict, column_index=1)
+        # The dictionary of the caller is not changed
+        self.assertListEqual(keys, list(as_dict))
+        # The table columns are shared with WorkingIntervalsTable
+        self.assertListEqual(['Show', 'Stratigraphy', 'Level', 'Top [m MD]', 'Base [m MD]', 'Color', 'Line style',
+                              'Line width', 'Font size'], [_c.title for _c in from_dict.columns])
+        color_column = [_c for _c in from_dict.columns if _c.field == 'color'][0]
+        self.assertEqual(WorkingIntervalsTable.color_formatter().template, color_column.formatter.template)
+
+        # The same table from the Intervals and the well name
+        from_intervals = add_strat_table(plot(), wis, well_name=well.name, column_index=1)
+        for _key in ['name', 'top', 'base', 'visible', 'color', 'level']:
+            self.assertListEqual(list(from_dict.source.data[_key]), list(from_intervals.source.data[_key]), _key)
+        with self.assertRaises(ValueError):
+            add_strat_table(plot(), wis)
+        with self.assertRaises(TypeError):
+            add_strat_table(plot(), ['not', 'a', 'stratigraphy'])
+
+        # Linked with a WorkingIntervalsTable: the intervals start with its Show state ...
+        table = WorkingIntervalsTable(wis, set_all_active=False)
+        first = as_dict['name'][0]
+        table.cds.data['use'] = [_n == first for _n in table.cds.data['name']]
+        linked = add_strat_table(plot(), table, well_name=well.name, column_index=1)
+        self.assertListEqual([_n == first for _n in linked.source.data['name']],
+                             [bool(_v) for _v in linked.source.data['visible']])
+        _well_intervals = table.well_intervals(well.name)
+        self.assertDictEqual({_n: _n == first for _n in as_dict['name']},
+                             dict(zip(_well_intervals['name'], _well_intervals['visible'])))
+
+        # ... and are linked both ways in the browser, through the 'patching' events of the two data sources
+        def links(_cds, _arg):
+            return [_c for _c in _cds.js_property_callbacks.get('patching', [])
+                    if isinstance(_c, CustomJS) and _arg in _c.args]
+        to_strat = links(table.cds, 'strat')
+        to_intervals = links(linked.source, 'wis')
+        self.assertEqual(1, len(to_strat))
+        self.assertEqual(1, len(to_intervals))
+        self.assertIs(linked.source, to_strat[0].args['strat'])
+        self.assertIs(table.cds, to_intervals[0].args['wis'])
+        self.assertIn('patch(', to_strat[0].code)
+        self.assertIn('patch(', to_intervals[0].code)
+        # A second well plot linked to the same table gets its own link
+        add_strat_table(plot(), table, well_name=well.name, column_index=1)
+        self.assertEqual(2, len(links(table.cds, 'strat')))
+        # Without a link, the table has none
+        self.assertEqual(0, len(links(from_intervals.source, 'wis')))
