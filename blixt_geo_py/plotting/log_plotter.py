@@ -1257,19 +1257,21 @@ def add_classification_table(_p,
                              width: int | None = None,
                              dim_color: str = 'lightgray') -> Column:
     """
-    Adds a table of classification rules (cutoffs, e.g. vcl < 0.5 and phie > 0.1) to a log plot, which masks the data
-    of all the lines in the plot, like the ClassificationTable of the CrossPlotter.
+    Adds a table of cutoff rules (e.g. vcl < 0.5, phie > 0.1) and a table of classes made from them (e.g. Sand =
+    vcl < 0.5 AND phie > 0.1) to a log plot, which mask the data of all the lines in the plot, like the
+    ClassificationTable of the CrossPlotter.
 
-    The rules that are ticked in the 'Use as cutoff' column are combined (AND), and evaluated at each depth sample. The
-    lines then only show the samples that pass all of them, on top of a dimmed (grey) copy of the full curves. Rules
-    can be edited, added and deleted in the table. Everything runs in the browser, so it updates as soon as a rule
-    is changed, also in a static html page.
+    The classes that are ticked 'Use as cutoff' are combined with OR, and each class is the AND of its rules. They are
+    evaluated in the browser at each depth sample, and the lines then only show the samples that belong to a ticked
+    class, on top of a dimmed (grey) copy of the full curves. With no class ticked, all data is shown. Rules and
+    classes can be edited, added and deleted in the tables, and the plot updates at once, also in a static html page.
 
     :param _p:
         The plot, e.g. the gridplot, or the layout with a title, from LogPlotter.draw() or WellPlotter.draw()
     :param cutoffs:
-        The rules shown in the table to start with, as a Cutoffs object, a list of CutoffRule, or a
-        ClassificationTable. None gives an empty table, where rules can be added
+        The rules, and the classes, to start with (no class is used as cutoff to start with), see
+        ClassificationTable(): a Cutoffs object (one class), a list of Cutoffs objects (one class each), a list of
+        CutoffRule, or a ClassificationTable. None gives empty tables, where rules and classes can be added
     :param data_cds:
         ColumnDataSource
         The data of the lines that are masked. All the columns of the plot must share it, so that a rule on one log
@@ -1281,17 +1283,17 @@ def add_classification_table(_p,
         given in the units of the Units column. Without it, the limits are used as they are
     :param width:
         int
-        Width of the table in pixels
+        Width of the tables in pixels
     :param dim_color:
         str
-        Color of the dimmed copy of the curves, shown when any rule is used
+        Color of the dimmed copy of the curves, shown when any class is used
     :return:
-        bokeh column layout with the title, the table, the Add / Delete buttons, and a line telling which rules are
-        used (or ignored, e.g. for units that don't match the log)
+        bokeh column layout with the rules table, the classes table, and a line telling which classes are used (and
+        which rules are ignored, e.g. for units that don't match the log)
     """
-    from bokeh.models import Button, GlyphRenderer
+    from bokeh.models import GlyphRenderer
     from bokeh.models.glyphs import Line as LineGlyph
-    from blixt_geo_py.core.core import ClassificationTable, Cutoffs
+    from blixt_geo_py.core.core import ClassificationTable
 
     grid = get_grid_plot(_p)
     if width is None:
@@ -1300,9 +1302,7 @@ def add_classification_table(_p,
     if isinstance(cutoffs, ClassificationTable):
         table = cutoffs
     else:
-        if isinstance(cutoffs, Cutoffs):
-            cutoffs = cutoffs.cutoffs
-        table = ClassificationTable(rules=list(cutoffs or []), width=width)
+        table = ClassificationTable(rules=cutoffs, width=width)
 
     # The line renderers of the plot, and the data source they share
     figures = [_child[0] for _child in grid.children]
@@ -1327,7 +1327,8 @@ def add_classification_table(_p,
     parameters = [_k for _k in data_cds.data if _k not in y_columns and _k != 'mask'
                   and len(data_cds.data[_k]) > 0 and np.issubdtype(np.asarray(data_cds.data[_k]).dtype, np.number)]
 
-    rules_cds = table.cds
+    rules_cds = table.rules_table.cds
+    classes_cds = table.cds
     units = sorted({str(_u) for _u in rules_cds.data['units'] if _u is not None} |
                    {str(_u) for _u in (log_units or {}).values() if _u is not None} | {''})
     conversions = _unit_conversions(parameters, log_units, units)
@@ -1342,68 +1343,93 @@ def add_classification_table(_p,
         dimmed.append(_f.line(x=_r.glyph.x, y=_r.glyph.y, source=full_cds, line_color=dim_color,
                               line_width=_r.glyph.line_width, level='underlay', visible=False, **_kwargs))
 
-    title = Div(text="""<div style="font-size:12px; font-weight:600; margin-bottom:0px; text-align:center">
-                        Classifications (cutoffs)</div>""")
-    status = Div(text='', width=width)
-    data_table = DataTable(source=rules_cds, columns=table.table_columns(parameters, units), editable=True,
-                           width=width, height=table.height + 50, index_position=-1, index_header='index')
+    rules_layout, classes_layout = table.draw(parameters, units, log_units)
+    status = Div(text='<div style="font-size:11px">No class used as cutoff: all data is shown</div>', width=width)
 
-    apply_rules = CustomJS(
-        args=dict(rules=rules_cds, data=data_cds, full=full_cds, dimmed=dimmed, y_columns=y_columns,
-                  conversions=conversions, convert=log_units is not None, status=status),
+    apply_classes = CustomJS(
+        args=dict(rules=rules_cds, classes=classes_cds, data=data_cds, full=full_cds, dimmed=dimmed,
+                  y_columns=y_columns, conversions=conversions, convert=log_units is not None, status=status),
         code="""
         const rd = rules.data;
+        const cd = classes.data;
         const conv = new Map(conversions.map((c) => [c[0] + '|' + c[1], [c[2], c[3]]]));
-        const used = [];
-        const ignored = [];
-        for (let i = 0; i < rd['use'].length; i++) {
-            if (!rd['use'][i]) {
-                continue;
-            }
+        const n = full.data[y_columns[0]].length;
+
+        // The rules that can be used, by name, and the ones that are ignored
+        const valid = new Map();
+        const ignored = new Map();
+        for (let i = 0; i < rd['name'].length; i++) {
             const param = rd['log'][i];
             const text = param + ' ' + rd['operator'][i] + ' ' + rd['limits'][i] + ' ' + (rd['units'][i] ?? '');
             let limits = String(rd['limits'][i]).split(',').map((s) => parseFloat(s));
             const ab = convert ? conv.get(param + '|' + (rd['units'][i] ?? '')) : [0, 1];
             if (!(param in full.data) || ab === undefined || limits.length == 0 || limits.some((v) => !isFinite(v))
+                    || !['<', '<=', '>', '>=', '><', '==', '!='].includes(rd['operator'][i])
                     || (rd['operator'][i] == '><' && limits.length % 2 != 0)) {
-                ignored.push(text);
+                ignored.set(rd['name'][i], text);
                 continue;
             }
-            limits = limits.map((v) => ab[0] + ab[1] * v);
-            used.push({param: param, op: rd['operator'][i], limits: limits, text: text});
+            valid.set(rd['name'][i], {param: param, op: rd['operator'][i], limits: limits.map((v) => ab[0] + ab[1] * v),
+                                      text: text});
         }
 
-        const n = full.data[y_columns[0]].length;
-        const keep = new Array(n).fill(true);
-        for (const rule of used) {
-            const col = full.data[rule.param];
-            const [l0, l1] = rule.limits;
+        const passes = (rule, v) => {
+            const l0 = rule.limits[0];
+            switch (rule.op) {
+                case '<': return v < l0;
+                case '<=': return v <= l0;
+                case '>': return v > l0;
+                case '>=': return v >= l0;
+                case '==': return v == l0;
+                case '!=': return v != l0;
+                case '><':
+                    for (let p = 0; p + 1 < rule.limits.length; p += 2) {
+                        if (v >= rule.limits[p] && v <= rule.limits[p + 1]) {
+                            return true;
+                        }
+                    }
+                    return false;
+            }
+            return true;
+        };
+
+        // OR over the classes used as cutoff, of the AND of the rules of each class
+        const used = [];
+        const ignored_used = new Set();
+        let keep = null;
+        for (let c = 0; c < cd['name'].length; c++) {
+            if (!cd['use'][c]) {
+                continue;
+            }
+            const class_rules = [];
+            for (const name of Array.from(cd['rules'][c] ?? [])) {
+                if (valid.has(name)) {
+                    class_rules.push(valid.get(name));
+                } else if (ignored.has(name)) {
+                    ignored_used.add(ignored.get(name));
+                }
+            }
+            used.push(cd['name'][c] + (class_rules.length > 0 ? ' (' + class_rules.map((r) => r.text).join(' AND ') + ')'
+                                                             : ' (no rules: all data)'));
+            if (keep === null) {
+                keep = new Array(n).fill(false);
+            }
             for (let k = 0; k < n; k++) {
-                if (!keep[k]) {
+                if (keep[k]) {
                     continue;
                 }
-                const v = col[k];
-                let ok;
-                switch (rule.op) {
-                    case '<': ok = v < l0; break;
-                    case '<=': ok = v <= l0; break;
-                    case '>': ok = v > l0; break;
-                    case '>=': ok = v >= l0; break;
-                    case '==': ok = v == l0; break;
-                    case '!=': ok = v != l0; break;
-                    case '><':
+                let ok = true;
+                for (const rule of class_rules) {
+                    if (!passes(rule, full.data[rule.param][k])) {
                         ok = false;
-                        for (let p = 0; p + 1 < rule.limits.length; p += 2) {
-                            if (v >= rule.limits[p] && v <= rule.limits[p + 1]) {
-                                ok = true;
-                                break;
-                            }
-                        }
                         break;
-                    default: ok = true;
+                    }
                 }
                 keep[k] = ok;
             }
+        }
+        if (keep === null) {
+            keep = new Array(n).fill(true);
         }
 
         const new_data = {};
@@ -1426,52 +1452,19 @@ def add_classification_table(_p,
         for (const r of dimmed) {
             r.visible = used.length > 0;
         }
-        let txt = used.length > 0 ? 'Showing the data where: ' + used.map((r) => r.text).join(' AND ')
-                                  : 'No cutoffs used: all data is shown';
-        if (ignored.length > 0) {
-            txt += '<br><span style="color:#b00">Ignored (check the parameter, units and limits): '
-                   + ignored.join(', ') + '</span>';
+        let txt = used.length > 0 ? 'Showing the data in: ' + used.join(' OR ')
+                                  : 'No class used as cutoff: all data is shown';
+        if (ignored_used.size > 0) {
+            txt += '<br><span style="color:#b00">Ignored rules (check the parameter, operator, units and limits): '
+                   + Array.from(ignored_used).join(', ') + '</span>';
         }
         status.text = '<div style="font-size:11px">' + txt + '</div>';
     """)
-    rules_cds.js_on_change('patching', apply_rules)
-    rules_cds.js_on_change('data', apply_rules)
+    for _cds in [rules_cds, classes_cds]:
+        _cds.js_on_change('patching', apply_classes)
+        _cds.js_on_change('data', apply_classes)
 
-    # Add and delete rules in the browser
-    add_row = Button(label='Add rule', button_type='success')
-    add_row.js_on_click(CustomJS(args=dict(rules=rules_cds, parameters=parameters,
-                                           log_units=log_units or {}), code="""
-        const param = parameters.length > 0 ? parameters[0] : '';
-        const unit = (log_units instanceof Map ? log_units.get(param) : log_units[param]) ?? '';
-        const data = {};
-        for (const key of Object.keys(rules.data)) {
-            data[key] = Array.from(rules.data[key]);
-        }
-        data['use'].push(false);
-        data['name'].push('Class ' + (data['name'].length + 1));
-        data['log'].push(param);
-        data['units'].push(unit);
-        data['operator'].push('>');
-        data['limits'].push('0');
-        rules.data = data;
-    """))
-    delete_rows = Button(label='Delete selected rules', button_type='warning')
-    delete_rows.js_on_click(CustomJS(args=dict(rules=rules_cds), code="""
-        const selected = new Set(rules.selected.indices);
-        if (selected.size == 0) {
-            return;
-        }
-        const data = {};
-        for (const key of Object.keys(rules.data)) {
-            data[key] = Array.from(rules.data[key]).filter((v, i) => !selected.has(i));
-        }
-        rules.selected.indices = [];
-        rules.data = data;
-    """))
-
-    # The status line from the start (no rule is used to start with)
-    status.text = '<div style="font-size:11px">No cutoffs used: all data is shown</div>'
-    return column(title, data_table, row(add_row, delete_rows), status)
+    return column(rules_layout, classes_layout, status)
 
 
 def get_grid_plot(layout: LayoutDOM) -> GridPlot | LayoutDOM:

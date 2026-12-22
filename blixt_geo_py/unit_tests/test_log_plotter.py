@@ -176,8 +176,8 @@ class TestCases(unittest.TestCase):
             return grid, table
 
     def test_classification_table(self):
-        # The rules of the classification table mask the data of all logs, in the browser, and the full curves are
-        # shown dimmed below
+        # The classes of the classification table mask the data of all logs, in the browser, and the full curves
+        # are shown dimmed below
         from bokeh.models import CustomJS, DataTable, GlyphRenderer
         from bokeh.models.glyphs import Line as LineGlyph
         from blixt_geo_py.core.core import CutoffRule, Cutoffs
@@ -191,11 +191,14 @@ class TestCases(unittest.TestCase):
         rules = Cutoffs(cutoffs.cutoffs + [CutoffRule('vp_dry', '<', Q_(5., 'km/s'), name='Fast')])
         table = well_plot.add_cutoffs_table(rules)
 
-        data_table = [_c for _c in table.children if isinstance(_c, DataTable)][0]
-        rules_cds = data_table.source
-        self.assertEqual(len(rules.cutoffs), len(rules_cds.data['use']))
-        # No rule is used to start with, so the data is not changed
-        self.assertFalse(any(rules_cds.data['use']))
+        # A rules table and a classes table: the Cutoffs object is one class with all its rules
+        sources = [_t.source for _t in table.select({'type': DataTable})]
+        rules_cds = [_s for _s in sources if 'operator' in _s.data][0]
+        classes_cds = [_s for _s in sources if 'rules' in _s.data][0]
+        self.assertEqual(len(rules.cutoffs), len(rules_cds.data['name']))
+        self.assertListEqual([rules_cds.data['name']], classes_cds.data['rules'])
+        # No class is used to start with, so the data is not changed
+        self.assertFalse(any(classes_cds.data['use']))
         for _k, _v in original.items():
             np.testing.assert_array_equal(_v, np.array(well_plot.cds.data[_k], dtype=float), _k)
 
@@ -212,11 +215,14 @@ class TestCases(unittest.TestCase):
         # A line on an extra x range (the second log of a column) keeps its x range
         self.assertListEqual(sorted(_r.x_range_name for _r in data_lines), sorted(_r.x_range_name for _r in dimmed))
 
-        # The mask is applied in the browser, whenever a rule is changed, added or deleted
-        callbacks = [_c for _event in ['patching', 'change:data']
-                     for _c in rules_cds.js_property_callbacks.get(_event, []) if isinstance(_c, CustomJS)]
-        self.assertEqual(2, len(callbacks))
+        # The mask is applied in the browser, whenever a rule or a class is changed, added or deleted
+        for _cds in [rules_cds, classes_cds]:
+            callbacks = [_c for _event in ['patching', 'change:data']
+                         for _c in _cds.js_property_callbacks.get(_event, [])
+                         if isinstance(_c, CustomJS) and 'dimmed' in _c.args]
+            self.assertEqual(2, len(callbacks))
         apply_rules = callbacks[0]
+        self.assertIs(classes_cds, apply_rules.args['classes'])
         self.assertIs(well_plot.cds, apply_rules.args['data'])
         self.assertListEqual(['depth'], apply_rules.args['y_columns'])
         # The limits are converted to the units of the logs: km/s to m/s
@@ -231,8 +237,17 @@ class TestCases(unittest.TestCase):
         # A unit of another dimension can't be converted, so a rule using it is ignored
         self.assertNotIn(('phie', 'm / s'), conversions)
 
-        # The lines to mask are found in the plot when they share one data source
-        add_classification_table(well_plot.draw(), cutoffs)
+        # The lines to mask are found in the plot when they share one data source. Several Cutoffs objects give one
+        # class each
+        from blixt_geo_py.core.core import ClassificationTable
+        shale = Cutoffs([CutoffRule('vsh', '>', Q_(0.6, ''))], name='Shale')
+        both = add_classification_table(well_plot.draw(), [cutoffs, shale])
+        classes = [_t.source for _t in both.select({'type': DataTable}) if 'rules' in _t.source.data][0]
+        self.assertListEqual(['Class 1', 'Shale'], classes.data['name'])
+        # A ClassificationTable can be given, e.g. to share it with a CrossPlotter
+        ct = ClassificationTable(cutoffs)
+        shared = add_classification_table(well_plot.draw(), ct)
+        self.assertIn(ct.cds, [_t.source for _t in shared.select({'type': DataTable})])
         with self.assertRaises(RuntimeError):
             WellPlotter(well, [['vsh']]).add_cutoffs_table(cutoffs)  # before draw()
 

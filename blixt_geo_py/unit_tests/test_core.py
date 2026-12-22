@@ -110,63 +110,139 @@ class CutoffTests(unittest.TestCase):
         print(cutoffs.get_dict())
         self.assertTrue(True)
 
+    def test_cutoffs_from_dict(self):
+        # A Cutoffs object from {<Parameter>: [<Operator>, <Limit>(, <Units>)]}, with numbered rule names
+        cutoffs = Cutoffs.from_dict({'Volume': ['<', 0.5], 'Porosity': ['><', [0.1, 0.2]],
+                                     'P velocity': ['>', 3000, 'm/s'], 'S velocity': ['<', Q_(2., 'km/s')]},
+                                    name='Sand')
+        self.assertEqual('Sand', cutoffs.name)
+        self.assertListEqual(['Cutoff 1', 'Cutoff 2', 'Cutoff 3', 'Cutoff 4'], [_r.name for _r in cutoffs.cutoffs])
+        self.assertListEqual(['Volume', 'Porosity', 'P velocity', 'S velocity'], cutoffs.cutoff_params)
+        volume, porosity, vp, vs = cutoffs.cutoffs
+        # A plain number is dimensionless
+        self.assertEqual('<', volume.operator)
+        self.assertEqual(Q_(0.5, ''), volume.limit)
+        self.assertTrue(volume.limit.dimensionless)
+        # A list of limits, for '><'
+        self.assertEqual('><', porosity.operator)
+        self.assertListEqual([Q_(0.1, ''), Q_(0.2, '')], porosity.limit)
+        # Units as a third item, or a pint Quantity
+        self.assertEqual(Q_(3000., 'm/s'), vp.limit)
+        self.assertEqual(Q_(2., 'km/s'), vs.limit)
+        # The same through the from_dict argument
+        self.assertEqual(str(cutoffs), str(Cutoffs(from_dict={'Volume': ['<', 0.5], 'Porosity': ['><', [0.1, 0.2]],
+                                                              'P velocity': ['>', 3000, 'm/s'],
+                                                              'S velocity': ['<', Q_(2., 'km/s')]})))
+        # Rules that are not valid
+        with self.assertRaises(IOError):
+            Cutoffs.from_dict({'Porosity': ['><', [0.1, 0.2, 0.3]]})  # '><' needs pairs
+        with self.assertRaises(IOError):
+            Cutoffs.from_dict({'Porosity': ['=>', 0.1]})  # unknown operator
+        with self.assertRaises(ValueError):
+            Cutoffs.from_dict({'Porosity': '< 0.1'})
+
+    def test_cutoff_rules_table(self):
+        from bokeh.models import Button, DataTable
+        from blixt_geo_py.core.core import CutoffRulesTable
+        rules = [CutoffRule('vcl', '<', Q_(0.5, '')), CutoffRule('phie', '><', [Q_(0.1, ''), Q_(0.3, '')]),
+                 CutoffRule('vp', '>', Q_(3., 'km/s'), name='Fast'), CutoffRule('vs', '>', Q_(1., 'km/s'), name='Fast')]
+        table = CutoffRulesTable(rules)
+        # Rules without a name are numbered, and repeated names are made unique
+        self.assertListEqual(['Cutoff 1', 'Cutoff 2', 'Fast', 'Fast (2)'], table.names)
+        self.assertListEqual(table.names, table.cds.data['name'])
+        self.assertListEqual(['name', 'log', 'units', 'operator', 'limits'], list(table.cds.data))
+        self.assertEqual('0.1, 0.3', table.cds.data['limits'][1])
+        # The cds is the same object each time, so that the tables listening to it share it
+        self.assertIs(table.cds, table.cds)
+        # The rows give the rules back, named after the table
+        back = CutoffRulesTable.to_rules(table.cds)
+        self.assertListEqual(table.names, [_r.name for _r in back])
+        self.assertListEqual([str(_r) for _r in rules], [str(_r) for _r in back])
+        # A row that can't be turned into a rule is skipped
+        table.cds.data['limits'][0] = 'not a number'
+        self.assertEqual(3, len(CutoffRulesTable.to_rules(table.cds)))
+        table.cds.data['limits'][0] = '0.5'
+        # The mask of each rule. A rule on a parameter that is not in the data is left out
+        data = dict(vcl=np.array([0.2, 0.6, 0.4]), phie=np.array([0.2, 0.2, 0.05]), vp=np.array([3.5, 2.5, 3.2]))
+        masks = table.rule_masks(data)
+        self.assertListEqual(['Cutoff 1', 'Cutoff 2', 'Fast'], list(masks))
+        np.testing.assert_array_equal([True, False, True], masks['Cutoff 1'])
+        np.testing.assert_array_equal([True, True, False], masks['Cutoff 2'])
+        np.testing.assert_array_equal([True, False, True], masks['Fast'])
+        # The table, with its buttons
+        layout = table.draw(['vcl', 'phie', 'vp', 'vs'], ['', 'km / s'])
+        self.assertEqual(1, len(list(layout.select({'type': DataTable}))))
+        self.assertListEqual(['Add rule', 'Delete selected rules'],
+                             sorted(_b.label for _b in layout.select({'type': Button})))
+
     def test_classification_table(self):
-        from bokeh.io import output_file
-        from bokeh.plotting import column
-        from blixt_geo_py.core.core import CutoffRule, ClassificationTable
-        output_file(os.path.join(project_dir,'plot.html'))
+        from bokeh.models import CustomJS, MultiChoice
+        from blixt_geo_py.core.core import ClassificationTable, CutoffRulesTable
+        sand = Cutoffs.from_dict({'vcl': ['<', 0.5], 'phie': ['>', 0.1]}, name='Sand')
+        shale = Cutoffs([CutoffRule('vcl', '>', Q_(0.6, ''))], name='Shale')
+        ct = ClassificationTable([sand, shale])
+        # One class per Cutoffs object, with all its rules, and no class used as cutoff to start with
+        self.assertListEqual(['Sand', 'Shale'], ct.cds.data['name'])
+        self.assertListEqual([['Cutoff 1', 'Cutoff 2'], ['Cutoff 3']], ct.cds.data['rules'])
+        self.assertListEqual([False, False], ct.cds.data['use'])
+        self.assertListEqual(['Cutoff 1', 'Cutoff 2', 'Cutoff 3'], ct.rules_table.cds.data['name'])
+        self.assertListEqual(['Sand', 'Shale'], list(ct.classes))
+        self.assertEqual(2, len(ct.classes['Sand']))
 
-        rule1 = CutoffRule('param1', '>', Q_(100, 'm'))
-        rule2 = CutoffRule('param2', '<', Q_(10, 'm'))
-        rule3 = CutoffRule('param3', '==', Q_(1000, 'm'))
-        rule5 = CutoffRule('param5', '><', [Q_(10, 'm'), Q_(1000, 'm')])
-        ct = ClassificationTable([rule1, rule2, rule3, rule5])
-        # ct = ClassificationTable()
-        rules_cds = ct.cds
-        # print(ct.cds.data)
-        # table, add_row, delete_row, update, use = ct.draw(rules_cds, ['log A', 'log B'], units=['m', 'km'])
-        table, classification_controls = ct.draw(rules_cds)
-        print(ct.active_cutoffs(rules_cds))
-        rules_cds.data['use'] = [True, True, True, True]
-        print(ct.active_cutoffs(rules_cds))
+        data = ColumnDataSource(dict(mask=np.ones(4, dtype=bool), vcl=np.array([0.2, 0.4, 0.7, 0.3]),
+                                     phie=np.array([0.15, 0.05, 0.05, 0.12])))
+        # No class used: all data is kept
+        np.testing.assert_array_equal([True] * 4, ct.create_mask(data))
+        # One class: the AND of its rules
+        ct.cds.data['use'] = [True, False]
+        np.testing.assert_array_equal([True, False, False, True], ct.create_mask(data))
+        self.assertListEqual(['Sand: vcl<0.5[] AND phie>0.1[]'], ct.active_cutoffs())
+        # Two classes: OR
+        ct.cds.data['use'] = [True, True]
+        np.testing.assert_array_equal([True, False, True, True], ct.create_mask(data))
+        # A class without rules keeps all data
+        ct.cds.data['rules'] = [[], ['Cutoff 3']]
+        np.testing.assert_array_equal([True] * 4, ct.create_mask(data))
 
-        show(column(table, classification_controls))
-        self.assertTrue(True)
+        # Rules with the same name in different Cutoffs objects (from_dict numbers the rules of each from 1) stay with
+        # their own class
+        a = Cutoffs.from_dict({'vp': ['>', 3000, 'm/s'], 'vcl': ['<', 0.4]}, name='A')
+        b = Cutoffs.from_dict({'vp': ['<', 2.5, 'km/s']}, name='B')
+        ct_ab = ClassificationTable([a, b])
+        self.assertListEqual(['Cutoff 1', 'Cutoff 2', 'Cutoff 1 (2)'], ct_ab.rules_table.cds.data['name'])
+        self.assertListEqual([['Cutoff 1', 'Cutoff 2'], ['Cutoff 1 (2)']], ct_ab.cds.data['rules'])
+        self.assertListEqual([('vp', '>', Q_(3000., 'm/s')), ('vcl', '<', Q_(0.4, ''))],
+                             [(_r.param, _r.operator, _r.limit) for _r in ct_ab.classes['A']])
+        self.assertListEqual([('vp', '<', Q_(2.5, 'km/s'))],
+                             [(_r.param, _r.operator, _r.limit) for _r in ct_ab.classes['B']])
 
-    def test_classification_mask(self):
-        from bokeh.io import output_file
-        from bokeh.plotting import column
-        from blixt_geo_py.core.core import CutoffRule, ClassificationTable
+        # One Cutoffs object without a name gives 'Class 1'
+        self.assertListEqual(['Class 1'],
+                             ClassificationTable(Cutoffs([CutoffRule('vcl', '<', Q_(0.5, ''))])).cds.data['name'])
+        # A list of rules: one class for the rules sharing a name, and one for each rule without a name
+        ct2 = ClassificationTable([CutoffRule('vcl', '<', Q_(0.5, '')), CutoffRule('vcl', '>', Q_(0.1, ''), name='X'),
+                                   CutoffRule('phie', '>', Q_(0.1, ''), name='X')])
+        self.assertListEqual(['Cutoff 1', 'X'], ct2.cds.data['name'])
+        self.assertListEqual([['Cutoff 1'], ['X', 'X (2)']], ct2.cds.data['rules'])
+        # Empty tables, and an existing rules table with given classes
+        self.assertEqual(0, len(ClassificationTable().cds.data['name']))
+        rules_table = CutoffRulesTable(sand)
+        ct3 = ClassificationTable(rules_table=rules_table,
+                                  classes=[{'name': 'Clean', 'rules': ['Cutoff 1'], 'use': True}])
+        self.assertIs(rules_table, ct3.rules_table)
+        self.assertListEqual([True], ct3.cds.data['use'])
 
-        output_file(os.path.join(project_dir,'plot.html'))
+        # The tables: the rules table, and the classes table with the menu of the rules of the selected class, which
+        # follows the rules table in the browser
+        rules_layout, classes_layout = ct.draw(['vcl', 'phie'], [''])
+        chooser = list(classes_layout.select({'type': MultiChoice}))[0]
+        self.assertListEqual(['Cutoff 1', 'Cutoff 2', 'Cutoff 3'], chooser.options)
+        follows = [_c for _event in ['patching', 'change:data']
+                   for _c in ct.rules_table.cds.js_property_callbacks.get(_event, [])
+                   if isinstance(_c, CustomJS) and 'classes' in _c.args]
+        self.assertEqual(2, len(follows))
+        self.assertIs(ct.cds, follows[0].args['classes'])
 
-        rule1 = CutoffRule('param1', '>', Q_(100, 'm'))
-        rule2 = CutoffRule('param2', '<', Q_(10, 'm'))
-        ct = ClassificationTable([rule1, rule2])
-        rules_cds = ct.cds
-        table, classification_controls = ct.draw(rules_cds, ['param1', 'param2'], units=['m', 'km'])
-
-        data_cds = ColumnDataSource(dict(
-            mask=np.ones(10, dtype=bool),
-            param1=np.linspace(10, 200, 10),
-            param2 = np.linspace(1, 12, 10)
-        ))
-
-        # Force the rules to be active as cutoffs
-        rules_cds.data['use'] = [True, True]
-        mask = ct.create_mask(rules_cds, data_cds)
-        print('Both cutoff rules are active: ', mask)
-
-        rules_cds.data['use'] = [True, False]
-        mask = ct.create_mask(rules_cds, data_cds)
-        print('First cutoff rules is active: ', mask)
-
-        rules_cds.data['use'] = [False, True]
-        mask = ct.create_mask(rules_cds, data_cds)
-        print('Second cutoff rules is active: ', mask)
-
-        show(column(table, classification_controls))
-        self.assertTrue(True)
 
     def test_log_types(self):
         cutoffs = Cutoffs(cutoffs=[rule5, rule6, rule7])

@@ -498,287 +498,530 @@ class CutoffRule:
 
         return _mask
 
-class ClassificationTable:
+def _flatten_rule_groups(rules) -> list:
     """
-    Table with rules that classify the data.
-    The rules can also be used to mask out data (cutoffs)
+    Turns the different ways of giving cutoff rules into groups of rules: [(group name or None, [CutoffRule, ...]), ...]
+      - a Cutoffs object: one group, named after the Cutoffs
+      - a list of Cutoffs objects: one group each
+      - a list of CutoffRule: rules sharing a name form one group, and each rule without a name is a group of its own
+      - None: no groups
+    """
+    if rules is None:
+        return []
+    if isinstance(rules, Cutoffs):
+        return [(rules.name, list(rules.cutoffs))]
+    if isinstance(rules, CutoffRule):
+        rules = [rules]
+    rules = list(rules)
+    if all(isinstance(_r, Cutoffs) for _r in rules):
+        return [(_c.name, list(_c.cutoffs)) for _c in rules]
+    groups = []
+    named = {}
+    for _rule in rules:
+        if not isinstance(_rule, CutoffRule):
+            raise TypeError('Cutoff rules must be given as CutoffRule or Cutoffs, not {}'.format(type(_rule).__name__))
+        if _rule.name:
+            if _rule.name not in named:
+                named[_rule.name] = (_rule.name, [])
+                groups.append(named[_rule.name])
+            named[_rule.name][1].append(_rule)
+        else:
+            groups.append((None, [_rule]))
+    return groups
 
+
+def _flatten_rules(rules) -> list:
     """
-    def __init__(self,
-                 rules: list | None = None,
-                 width: int | None = None):
+    The cutoff rules of a Cutoffs object, a list of Cutoffs objects or a list of CutoffRule, in the order given.
+    (Unlike _flatten_rule_groups(), rules sharing a name are not moved together)
+    """
+    if rules is None:
+        return []
+    if isinstance(rules, Cutoffs):
+        return list(rules.cutoffs)
+    if isinstance(rules, CutoffRule):
+        return [rules]
+    _rules = []
+    for _r in rules:
+        if isinstance(_r, Cutoffs):
+            _rules += list(_r.cutoffs)
+        elif isinstance(_r, CutoffRule):
+            _rules.append(_r)
+        else:
+            raise TypeError('Cutoff rules must be given as CutoffRule or Cutoffs, not {}'.format(type(_r).__name__))
+    return _rules
+
+
+def _unique_rule_names(rules: list) -> list:
+    """
+    Unique names for a list of cutoff rules, as the classes of a ClassificationTable refer to the rules by name.
+    A rule without a name gets 'Cutoff n', and a repeated name gets ' (2)', ' (3)', ... added
+    """
+    names = []
+    n = 0
+    for _rule in rules:
+        _name = _rule.name
+        if not _name:
+            n += 1
+            _name = 'Cutoff {}'.format(n)
+            while _name in names:
+                n += 1
+                _name = 'Cutoff {}'.format(n)
+        _base, _k = _name, 2
+        while _name in names:
+            _name = '{} ({})'.format(_base, _k)
+            _k += 1
+        names.append(_name)
+    return names
+
+
+def _rule_limits_text(rule) -> tuple:
+    """The limits of a CutoffRule as a comma separated string, and their units, as shown in the CutoffRulesTable"""
+    if isinstance(rule.limit, list):
+        return ', '.join([str(_x.magnitude) for _x in rule.limit]), str(format(rule.limit[0].units, '~'))
+    if isinstance(rule.limit, pint.Quantity):
+        return str(rule.limit.magnitude), str(format(rule.limit.units, '~'))
+    # An interval cutoff (the limit is the name of an interval) or no limit
+    return '' if rule.limit is None else str(rule.limit), ''
+
+
+class CutoffRulesTable:
+    """
+    Table of cutoff rules (CutoffRule's), with the columns Name, Parameter, Units, Operator and Limits.
+    Rules can be added and removed in the table. The classes of a ClassificationTable are made from these rules.
+    """
+    keys = ['name', 'log', 'units', 'operator', 'limits']
+    operators = ['<', '<=', '>', '>=', '><', '==', '!=']
+
+    def __init__(self, rules=None, width: int | None = None):
         """
-
         :param rules:
-            list
-            List of blixt_geo_py.core.core.CutoffRules objects
+            A list of CutoffRule, a Cutoffs object, or a list of Cutoffs objects
         :param width:
             int
         """
         if width is None:
             width = 600
         self.width = width
-        self.height = 100
-        if rules is None:
-            rules = []
-        self._rules = rules  # List of all rules
-        self.use_status = [False for _i in range(len(self._rules))]
-        self.cutoffs = []  # List of all rules to be used as cutoffs
-        self.keys = ['use', 'name', 'log', 'units', 'operator', 'limits']
+        self.height = 150
+        self._rules = _flatten_rules(rules)
+        # The (unique) names of the rules in the table, in the same order as self.rules
+        self.names = _unique_rule_names(self._rules)
+        _dict = {_k: [] for _k in self.keys}
+        for _name, _rule in zip(self.names, self._rules):
+            _limits, _units = _rule_limits_text(_rule)
+            _dict['name'].append(_name)
+            _dict['log'].append(_rule.param)
+            _dict['units'].append(_units)
+            _dict['operator'].append('' if _rule.operator is None else _rule.operator)
+            _dict['limits'].append(_limits)
+        self._cds = ColumnDataSource(_dict)
 
     @property
-    def rules(self):
+    def rules(self) -> list:
+        """The rules the table was made from"""
         return self._rules
-
-    @rules.setter
-    def rules(self, new_rules):
-        self._rules = new_rules
-
-    @property
-    def classes(self):
-        _classes = {}
-        for _rule in self.rules:
-            if _rule.name not in list(_classes.keys()):
-                _classes[_rule.name] = [_rule]
-            else:
-                _classes[_rule.name].append(_rule)
-        return _classes
 
     @property
     def cds(self) -> ColumnDataSource:
         """
-        Returns a ColumnDataSource with the following columns:
-            'use', 'name', 'log', 'units', 'operator', 'limits'
-        When 'use' is set to True, and setting the 'use_cutoffs' check box to active, the rule is used to cut out data (mask)
-        :return:
-            ColumnDataSource
+        ColumnDataSource with the columns 'name', 'log', 'units', 'operator' and 'limits' (comma separated).
+        It is the same object each time, so that the table, and the tables and plots listening to it, share it
         """
-        # _dict = dict(use=[], name=[], log=[], units=[], operator=[], limits=[])
-        _dict = {_x:[] for _x in self.keys}
-        # for _rule in self.rules.cutoffs:
-        for _rule in self.rules:
-            _u = None
-            if isinstance(_rule.limit, list):
-                _r = ', '.join([str(_x.magnitude) for _x in _rule.limit])
-                _u = str(format(_rule.limit[0].units, '~'))
-            else:
-                _r = str(_rule.limit.magnitude)
-                _u = str(format(_rule.limit.units, '~'))
-            _dict['use'].append(False)
-            _dict['name'].append(_rule.name)
-            _dict['log'].append(_rule.param)
-            _dict['units'].append(_u)
-            _dict['operator'].append(_rule.operator)
-            _dict['limits'].append(_r)
+        return self._cds
 
-        return ColumnDataSource(_dict)
-
-    def create_mask(self, rules_cds: ColumnDataSource, data_cds: ColumnDataSource,
-                    verbose: bool = False) -> np.array:
+    @staticmethod
+    def to_rules(cds: ColumnDataSource, verbose: bool = False) -> list:
         """
-        Creates a mask for the data_cds using the rules in rules_cds and returns a boolean mask
+        Returns the CutoffRule's of the rows of a CutoffRulesTable cds, named after their Name column.
+        Rows that can't be turned into a rule (e.g. limits that are not numbers, or interval cutoffs) are skipped,
+        with a warning
+        """
+        rules = []
+        for i, _name in enumerate(cds.data['name']):
+            _op = cds.data['operator'][i]
+            _units = cds.data['units'][i] or ''
+            try:
+                _limits = [Q_(float(_s), _units) for _s in str(cds.data['limits'][i]).split(',')]
+                _limit = _limits if (len(_limits) > 1 or _op == '><') else _limits[0]
+                rules.append(CutoffRule(param=cds.data['log'][i], operator=_op, limit=_limit, name=_name))
+            except Exception as _e:
+                print_info('Cutoff rule {} ({} {} {} {}) is skipped: {}'.format(
+                    _name, cds.data['log'][i], _op, cds.data['limits'][i], _units, _e), 'warning', logger)
+        return rules
 
-        NOTE the data_cds does not contain information about the units of the data, so we need to make sure the
-        data and the rules are having the same units
+    def rule_masks(self, data, cds: ColumnDataSource | None = None) -> dict:
+        """
+        Returns the mask of each rule of the table, {rule name: mask}, which is True where the data fulfills the rule.
+        Rules on parameters that are not in the data are left out, with a warning.
+        NOTE the data has no units, so the data and the limits of the rules must be in the same units
 
-        :param rules_cds:
-            ColumnDataSource
-            The cds of this class (self.cds)
-
-        :param data_cds:
-            ColumnDataSource
-            The data that to be masked or classified
-            The data cds is in the format specified by the CrossPlotter class
-        :return:
+        :param data:
+            ColumnDataSource, or dict, with the data, where the keys match the Parameter of the rules
+        :param cds:
+            The cds of this table. Default is self.cds
         """
         import blixt_geo_py.utils.masks as masks
-        cutoffs = []
-        rules = []
-        use_status = []
-        for i, use in enumerate(rules_cds.data['use']):
-            if ',' in rules_cds.data['limits'][i]:
-                this_limit = [Q_(float(_s), rules_cds.data['units'][i]) for _s in rules_cds.data['limits'][i].split(',')]
-            else:
-                this_limit = Q_(float(rules_cds.data['limits'][i]), rules_cds.data['units'][i])
-            use_status.append(use)
-            _rule = CutoffRule(
-                param=rules_cds.data['log'][i],
-                operator=rules_cds.data['operator'][i],
-                limit=this_limit,
-                name=rules_cds.data['name'][i]
-            )
-            rules.append(_rule)
-            if use:
-                cutoffs.append(_rule)
-        # self.rules = rules
-        # self.use_status = use_status
-        # self.cutoffs = cutoffs
+        if cds is None:
+            cds = self.cds
+        if isinstance(data, ColumnDataSource):
+            data = data.data
+        _masks = {}
+        for _rule in self.to_rules(cds):
+            if _rule.param not in data:
+                print_info('Cutoff rule {} is ignored: there is no {} in the data'.format(_rule.name, _rule.param),
+                           'warning', logger)
+                continue
+            _masks[_rule.name] = masks.create_mask(np.asarray(data[_rule.param], dtype=float), _rule.operator,
+                                                   _rule.limit)
+        return _masks
 
-        _mask = np.ones(len(data_cds.data['mask']), dtype=bool)
-        if len(cutoffs) > 0:  # There are active cutoffs
-            for _i, _rule in enumerate(cutoffs):
-                if verbose:
-                    print('XXX1: Creating cutoffs for param {}'.format(_rule.param) )
-                _this_mask = masks.create_mask(
-                    data_cds.data[_rule.param],
-                    _rule.operator,
-                    _rule.limit
-                )
-                if _i == 0:  # First cutoff rule
-                    _mask = _this_mask
-                else:  # Append new cutoff rule using AND
-                    _mask = masks.combine_masks([_mask, _this_mask])
-
-        return _mask
-
-    def table_columns(self, parameters: list, units: list):
-        from bokeh.models import (SelectEditor, StringEditor, TableColumn, CheckboxEditor)
-        _operators = ['<', '<=', '>', '>=', '><', '==', '!=']
-        table_columns = [
-            TableColumn(field='use', title='Use as cutoff', editor=CheckboxEditor()),
-            TableColumn(field='name', title='Class', editor=StringEditor()),
-            TableColumn(field='log', title='Parameter', editor=SelectEditor(options=parameters)),
-            TableColumn(field='units', title='Units', editor=SelectEditor(options=units)),
-            TableColumn(field='operator', title='Operator', editor=SelectEditor(options=_operators)),
+    def table_columns(self, parameters: list, units: list) -> list:
+        from bokeh.models import SelectEditor, StringEditor, TableColumn
+        return [
+            TableColumn(field='name', title='Name', editor=StringEditor()),
+            TableColumn(field='log', title='Parameter', editor=SelectEditor(options=list(parameters))),
+            TableColumn(field='units', title='Units', editor=SelectEditor(options=list(units))),
+            TableColumn(field='operator', title='Operator', editor=SelectEditor(options=self.operators)),
             TableColumn(field='limits', title='Limits (comma separated)', editor=StringEditor())
         ]
-        return table_columns
 
-    def active_cutoffs(self, cds: ColumnDataSource) -> list:
-        _list = []
-        for i, _use in enumerate(cds.data['use']):
-            if _use:
-                _list.append('{}{}{}'.format(
-                    cds.data['log'][i], cds.data['operator'][i], cds.data['limits'][i]))
-        return _list
-
-    def draw(self,
-             cds: ColumnDataSource,
-             parameters: list | None = None,
-             units: list | None = None,
-             color_menu: Select | None = None,
-             verbose: bool = False):
+    def draw(self, parameters: list | None = None, units: list | None = None, log_units: dict | None = None):
         """
+        Returns the table, with a title and 'Add rule' / 'Delete selected rules' buttons, which work in the browser
 
-        :param cds:
-            ColumnDataSource
-            Source containing the rules
         :param parameters:
             list
-            List of (log) parameters (variables) on which the rules are applied
-            E.G. 'Vsh'
+            Parameters (logs) the rules can use. Default is the parameters of the rules
         :param units:
             list
-            List of units used for the different parameters
-        :param color_menu:
-            Select
-            Dropdown menu that decides how to color the data.
-            Only the option "Classification" will be listened to here
+            Units offered in the Units column. Default is the units of the rules
+        :param log_units:
+            dict
+            Units of each parameter, given to a new rule
         :return:
-            dt, add_row, delete_row, update_table, use_cutoffs
+            bokeh column layout
         """
-        from bokeh.models import DataTable, Button, CheckboxGroup, Div
-
-        orig_data = None
-
+        from bokeh.models import Button, DataTable, Div
+        cds = self.cds
         if parameters is None:
-            # Use the parameters defined in the cds
-            parameters = cds.data['log']
-            parameters = list(set(parameters))
+            parameters = sorted(set(cds.data['log']))
         if units is None:
-            # Use the units defined in the cds
-            units = cds.data['units']
-            units = list(set(units))
+            units = sorted(set(cds.data['units']) | {''})
+        title = Div(text="""<div style="font-size:12px; font-weight:600; margin-bottom:0px; text-align:center">
+                            Cutoff rules</div>""")
+        table = DataTable(source=cds, columns=self.table_columns(parameters, units), editable=True,
+                          width=self.width, height=self.height, index_position=-1, index_header='index')
+        add_row = Button(label='Add rule', button_type='success')
+        add_row.js_on_click(CustomJS(args=dict(rules=cds, parameters=list(parameters), log_units=log_units or {}),
+                                     code="""
+            const param = parameters.length > 0 ? parameters[0] : '';
+            const unit = (log_units instanceof Map ? log_units.get(param) : log_units[param]) ?? '';
+            const data = {};
+            for (const key of Object.keys(rules.data)) {
+                data[key] = Array.from(rules.data[key]);
+            }
+            // A new, unique name
+            let n = data['name'].length + 1;
+            while (data['name'].includes('Cutoff ' + n)) {
+                n++;
+            }
+            data['name'].push('Cutoff ' + n);
+            data['log'].push(param);
+            data['units'].push(unit);
+            data['operator'].push('>');
+            data['limits'].push('0');
+            rules.data = data;
+        """))
+        delete_rows = Button(label='Delete selected rules', button_type='warning')
+        delete_rows.js_on_click(CustomJS(args=dict(rules=cds), code=_DELETE_SELECTED_ROWS_JS.replace('SOURCE', 'rules')))
+        return column(title, table, row(add_row, delete_rows))
 
-        def update_table_callback():
-            # How do I use input variables to a python call back?
-            #  - It depends on which widget you use, see:
-            #      docs.bokeh.org/en/latest/docs/user_guide/interaction/python_callbacks.html#ug-interaction-python-callbacks
-            cutoffs = []
-            rules = []
-            use_status = []
-            for i, use in enumerate(cds.data['use']):
-                if ',' in cds.data['limits'][i]:
-                    this_limit = [Q_(float(_s), cds.data['units'][i]) for _s in cds.data['limits'][i].split(',')]
+
+# Deletes the selected rows of the data source SOURCE (replaced by the name of the argument)
+_DELETE_SELECTED_ROWS_JS = """
+    const selected = new Set(SOURCE.selected.indices);
+    if (selected.size == 0) {
+        return;
+    }
+    const data = {};
+    for (const key of Object.keys(SOURCE.data)) {
+        data[key] = Array.from(SOURCE.data[key]).filter((v, i) => !selected.has(i));
+    }
+    SOURCE.selected.indices = [];
+    SOURCE.data = data;
+"""
+
+
+class ClassificationTable:
+    """
+    Table of classes, each made from one or more of the rules of a CutoffRulesTable, with the columns
+    'Use as cutoff', Class and Cutoff rules.
+
+    The rules of a class are combined with AND. The classes that are ticked 'Use as cutoff' are combined with OR:
+    the data that belongs to any of them is kept. With no class ticked, all data is kept.
+
+    The rules of a class are chosen in a multiple choice menu below the table, for the selected class. The classes
+    follow the rules table: a rule that is renamed, or deleted, there is renamed, or removed, in the classes too.
+    """
+    keys = ['use', 'name', 'rules']
+
+    def __init__(self,
+                 rules=None,
+                 rules_table: CutoffRulesTable | None = None,
+                 classes: list | None = None,
+                 width: int | None = None):
+        """
+        :param rules:
+            The cutoff rules, which also decide the classes to start with (none of them used as cutoff):
+              - a Cutoffs object: one class with all its rules, named after the Cutoffs
+              - a list of Cutoffs objects (e.g. [sand, shale]): one class each
+              - a list of CutoffRule: one class for the rules sharing a name, and one for each rule without a name
+        :param rules_table:
+            CutoffRulesTable
+            An existing rules table to use instead of rules. Then there are no classes to start with, unless given
+        :param classes:
+            list of dict
+            The classes to start with, instead of the ones made from rules, e.g.
+            [{'name': 'Sand', 'rules': ['Cutoff 1', 'Cutoff 2'], 'use': False}, ...]
+        :param width:
+            int
+        """
+        if width is None:
+            width = 600
+        self.width = width
+        self.height = 120
+        if isinstance(rules, CutoffRulesTable):
+            rules_table, rules = rules, None
+        groups = _flatten_rule_groups(rules)
+        if rules_table is None:
+            rules_table = CutoffRulesTable([_r for _, _group in groups for _r in _group], width=width)
+        self._rules_table = rules_table
+
+        if classes is None:
+            classes = []
+            _i = 0
+            for _n, (_group_name, _group) in enumerate(groups):
+                _names = rules_table.names[_i:_i + len(_group)]
+                _i += len(_group)
+                if _group_name:
+                    _class_name = _group_name
+                elif isinstance(rules, Cutoffs) or (isinstance(rules, list) and rules and
+                                                    isinstance(rules[0], Cutoffs)):
+                    _class_name = 'Class {}'.format(_n + 1)
                 else:
-                    this_limit = Q_(float(cds.data['limits'][i]), cds.data['units'][i])
-                use_status.append(use)
-                _rule = CutoffRule(
-                    param=cds.data['log'][i],
-                    operator=cds.data['operator'][i],
-                    limit=this_limit,
-                    name=cds.data['name'][i]
-                )
-                rules.append(_rule)
-                if use:
-                    cutoffs.append(_rule)
-            self.rules = rules
-            self.use_status = use_status
-            self.cutoffs = cutoffs
+                    _class_name = _names[0]
+                classes.append({'name': _class_name, 'rules': list(_names), 'use': False})
+        _dict = {_k: [] for _k in self.keys}
+        for _c in classes:
+            _dict['use'].append(bool(_c.get('use', False)))
+            _dict['name'].append(_c['name'])
+            _dict['rules'].append(list(_c.get('rules', [])))
+        self._cds = ColumnDataSource(_dict)
 
-        def add_row_function():
-            new_data = dict(cds.data)
-            new_data['use'].append(False)
-            new_data['name'].append('Class A')
-            new_data['log'].append(parameters[0])
-            new_data['units'].append(units[0])
-            new_data['operator'].append('>')
-            new_data['limits'].append('1500.')
-            cds.data = new_data
+    @property
+    def rules_table(self) -> CutoffRulesTable:
+        return self._rules_table
 
-        def delete_row_function():
-            selected_index = cds.selected.indices
-            # new_data = dict(use=[], name=[], log=[], units=[], operator=[], limits=[])
-            new_data = {_x:[] for _x in self.keys}
-            for _i in range(len(cds.data['use'])):
-                if _i in selected_index:
-                    continue
-                for _x in self.keys:
-                    new_data[_x].append(cds.data[_x][_i])
-            cds.selected.indices = []
-            cds.data = new_data
+    @property
+    def cds(self) -> ColumnDataSource:
+        """ColumnDataSource with the columns 'use', 'name' (the class) and 'rules' (a list of rule names per class)"""
+        return self._cds
 
-        title = Div(text =
-                    """
-                    <div style="font-size:12px; font-weight:600; margin-bottom:0px; text-align:center">
-                        Classifications
-                    </div>
-               """)
+    @property
+    def rules(self) -> list:
+        """The rules of the rules table"""
+        return self.rules_table.rules
 
-        dt = DataTable(
-            source=cds,
-            columns=self.table_columns(parameters, units),
-            editable=True,
-            width=self.width,
-            height=self.height,
-            index_position=-1,
-            index_header='index'
-        )
+    @property
+    def classes(self) -> dict:
+        """{class name: [CutoffRule, ...]}, from the current content of the tables"""
+        _rules = {_r.name: _r for _r in self.rules_table.to_rules(self.rules_table.cds)}
+        return {_name: [_rules[_n] for _n in _names if _n in _rules]
+                for _name, _names in zip(self.cds.data['name'], self.cds.data['rules'])}
 
-        add_row = Button(label='Add row', button_type='success')
-        add_row.on_click(add_row_function)
+    def create_mask(self, data, classes_cds: ColumnDataSource | None = None,
+                    rules_cds: ColumnDataSource | None = None, verbose: bool = False) -> np.ndarray:
+        """
+        Returns the boolean mask that keeps the data belonging to any of the classes that are ticked 'Use as cutoff'
+        (OR), where each class is the AND of its rules. With no class ticked, all data is kept.
+        NOTE the data has no units, so the data and the limits of the rules must be in the same units
 
-        delete_row = Button(label='Delete selected rows', button_type='success')
-        delete_row.on_click(delete_row_function)
+        :param data:
+            ColumnDataSource, or dict, with the data. Its keys must match the Parameter of the rules
+        :param classes_cds:
+            The cds of this table. Default is self.cds
+        :param rules_cds:
+            The cds of the rules table. Default is self.rules_table.cds
+        """
+        if classes_cds is None:
+            classes_cds = self.cds
+        if rules_cds is None:
+            rules_cds = self.rules_table.cds
+        _data = data.data if isinstance(data, ColumnDataSource) else data
+        n = len(next(iter(_data.values())))
+        rule_masks = self.rules_table.rule_masks(_data, rules_cds)
+        used = [_i for _i, _u in enumerate(classes_cds.data['use']) if _u]
+        if len(used) == 0:
+            return np.ones(n, dtype=bool)
+        mask = np.zeros(n, dtype=bool)
+        for _i in used:
+            _class_mask = np.ones(n, dtype=bool)
+            for _name in classes_cds.data['rules'][_i]:
+                if _name in rule_masks:
+                    _class_mask &= rule_masks[_name]
+            if verbose:
+                print_info('Class {} keeps {} of {} samples'.format(classes_cds.data['name'][_i],
+                                                                     int(_class_mask.sum()), n), 'info', logger)
+            mask |= _class_mask
+        return mask
 
-        update_table = Button(label='Update', button_type='success')
-        update_table.on_click(update_table_callback)
+    def active_cutoffs(self, classes_cds: ColumnDataSource | None = None,
+                       rules_cds: ColumnDataSource | None = None) -> list:
+        """The classes used as cutoffs, with their rules, e.g. ['Sand: vcl<0.5[] AND phie>0.1[]']"""
+        if classes_cds is None:
+            classes_cds = self.cds
+        if rules_cds is None:
+            rules_cds = self.rules_table.cds
+        _rules = {_r.name: _r for _r in self.rules_table.to_rules(rules_cds)}
+        return ['{}: {}'.format(_name, ' AND '.join(str(_rules[_n]) for _n in _names if _n in _rules))
+                for _use, _name, _names in zip(classes_cds.data['use'], classes_cds.data['name'],
+                                               classes_cds.data['rules']) if _use]
 
-        # use_cutoffs = CheckboxGroup(labels=['Use cutoffs'], active=[])
-        # use_cutoffs.on_change('active', use_cutoffs_callback)
-        # use_cutoffs = Div(text='', width=10, height=10)
+    def table_columns(self) -> list:
+        from bokeh.models import CheckboxEditor, StringEditor, TableColumn, HTMLTemplateFormatter
+        rules_formatter = HTMLTemplateFormatter(template='<%= (value || []).join(", ") %>')
+        return [
+            TableColumn(field='use', title='Use as cutoff', editor=CheckboxEditor(), width=60),
+            TableColumn(field='name', title='Class', editor=StringEditor()),
+            TableColumn(field='rules', title='Cutoff rules (choose below)', formatter=rules_formatter)
+        ]
 
-        # if (color_menu is not None) and (data_cds is not None):
-        #     color_menu.on_change('value', use_color_classification)
+    def draw(self, parameters: list | None = None, units: list | None = None, log_units: dict | None = None,
+             verbose: bool = False):
+        """
+        Returns the rules table and the classes table, which work in the browser
 
-        return column(title, dt, sizing_mode='stretch_width'), row(add_row, delete_row, update_table)  #, use_cutoffs
+        :param parameters:
+            list
+            Parameters (logs) the rules can use. Default is the parameters of the rules
+        :param units:
+            list
+            Units offered for the rules. Default is the units of the rules
+        :param log_units:
+            dict
+            Units of each parameter, given to a new rule
+        :return:
+            rules_layout, classes_layout
+            The rules table (with its buttons), and the classes table with the menu to choose the rules of the
+            selected class and its buttons
+        """
+        from bokeh.models import Button, DataTable, Div, MultiChoice
+        rules_cds = self.rules_table.cds
+        classes_cds = self.cds
+        rules_layout = self.rules_table.draw(parameters, units, log_units)
+
+        title = Div(text="""<div style="font-size:12px; font-weight:600; margin-bottom:0px; text-align:center">
+                            Classifications</div>""")
+        table = DataTable(source=classes_cds, columns=self.table_columns(), editable=True, width=self.width,
+                          height=self.height, index_position=-1, index_header='index')
+        chooser = MultiChoice(title='Select a class above to choose its cutoff rules',
+                              options=list(rules_cds.data['name']), value=[], disabled=True, width=self.width)
+
+        # Selecting a class shows its rules in the menu
+        classes_cds.selected.js_on_change('indices', CustomJS(args=dict(classes=classes_cds, chooser=chooser),
+                                                              code="""
+            const selected = classes.selected.indices;
+            if (selected.length != 1) {
+                chooser.disabled = true;
+                chooser.title = 'Select a class above to choose its cutoff rules';
+                return;
+            }
+            const i = selected[0];
+            chooser.title = 'Cutoff rules of ' + classes.data['name'][i] + ' (combined with AND)';
+            chooser.value = Array.from(classes.data['rules'][i] ?? []);
+            chooser.disabled = false;
+        """))
+        # Changing the menu changes the rules of the selected class
+        chooser.js_on_change('value', CustomJS(args=dict(classes=classes_cds, chooser=chooser), code="""
+            const selected = classes.selected.indices;
+            if (selected.length != 1) {
+                return;
+            }
+            const i = selected[0];
+            const now = Array.from(classes.data['rules'][i] ?? []);
+            const chosen = Array.from(chooser.value);
+            if (now.length != chosen.length || now.some((v, k) => v !== chosen[k])) {
+                classes.patch({rules: [[i, chosen]]});
+            }
+        """))
+        # The classes follow the rules table: renamed rules are renamed, deleted rules removed, and the menu offers
+        # the current rules. The last known rule names are kept to find the renamed and deleted ones
+        last_names = list(rules_cds.data['name'])
+        follow_rules = CustomJS(args=dict(rules=rules_cds, classes=classes_cds, chooser=chooser,
+                                          last_names=last_names), code="""
+            const names = Array.from(rules.data['name']);
+            const renamed = new Map();
+            if (names.length == last_names.length) {
+                for (let i = 0; i < names.length; i++) {
+                    if (names[i] !== last_names[i]) {
+                        renamed.set(last_names[i], names[i]);
+                    }
+                }
+            }
+            const current = new Set(names);
+            const update = (list) => Array.from(list ?? []).map((n) => renamed.has(n) ? renamed.get(n) : n)
+                                                         .filter((n) => current.has(n));
+            const patches = [];
+            for (let i = 0; i < classes.data['rules'].length; i++) {
+                const before = Array.from(classes.data['rules'][i] ?? []);
+                const after = update(before);
+                if (after.length != before.length || after.some((v, k) => v !== before[k])) {
+                    patches.push([i, after]);
+                }
+            }
+            last_names.length = 0;
+            last_names.push(...names);
+            chooser.options = names;
+            const value = update(chooser.value);
+            if (value.length != chooser.value.length || value.some((v, k) => v !== chooser.value[k])) {
+                chooser.value = value;
+            }
+            if (patches.length > 0) {
+                classes.patch({rules: patches});
+            }
+        """)
+        rules_cds.js_on_change('patching', follow_rules)
+        rules_cds.js_on_change('data', follow_rules)
+
+        add_class = Button(label='Add class', button_type='success')
+        add_class.js_on_click(CustomJS(args=dict(classes=classes_cds), code="""
+            const data = {};
+            for (const key of Object.keys(classes.data)) {
+                data[key] = Array.from(classes.data[key]);
+            }
+            let n = data['name'].length + 1;
+            while (data['name'].includes('Class ' + n)) {
+                n++;
+            }
+            data['use'].push(false);
+            data['name'].push('Class ' + n);
+            data['rules'].push([]);
+            classes.data = data;
+        """))
+        delete_classes = Button(label='Delete selected classes', button_type='warning')
+        delete_classes.js_on_click(CustomJS(args=dict(classes=classes_cds),
+                                            code=_DELETE_SELECTED_ROWS_JS.replace('SOURCE', 'classes')))
+        classes_layout = column(title, table, chooser, row(add_class, delete_classes))
+        return rules_layout, classes_layout
 
 
 class Cutoffs:
     def __init__(self,
                  cutoffs: list | None = None,
                  name: str | None = None,
-                 from_string: str | None = None
+                 from_string: str | None = None,
+                 from_dict: dict | None = None
                  ):
         """
 
@@ -791,15 +1034,28 @@ class Cutoffs:
             E.G.: "VCL>0.8[], PHIE<0.1[], vp><[2000, 4000][m/s], interval:Heather FM[]"
 
             Is over-ruled by cutoffs when it is set
+        :param from_dict:
+            dict
+            {<Parameter>: [<Operator>, <Limit>]} or {<Parameter>: [<Operator>, <Limit>, <Units>]}, e.g.
+            {'Volume': ['<', 0.5], 'Porosity': ['><', [0.1, 0.2]], 'P velocity': ['>', 3000, 'm/s']}
+            The parameter is a log type (see use_log_table()) or a log name. A limit without units is dimensionless,
+            unless units are given as the third item; a limit can also be a pint Quantity (or a list of them).
+            The rules are named 'Cutoff 1', 'Cutoff 2', ... See Cutoffs.from_dict().
+            Is over-ruled by cutoffs and from_string
         """
         import re
         self.name = name
 
-        # over-rule from_string when cutoffs are set
+        # over-rule from_string and from_dict when cutoffs are set
         if cutoffs is not None:
             from_string = None
+            from_dict = None
         else:
             cutoffs = []
+        if from_string is not None:
+            from_dict = None
+        if from_dict is not None:
+            cutoffs = self.rules_from_dict(from_dict)
 
         cutoff_names = []
 
@@ -825,6 +1081,39 @@ class Cutoffs:
             cutoff_names.append(_key.param)
 
         self.cutoffs = cutoffs
+
+    @classmethod
+    def from_dict(cls, rules: dict, name: str | None = None) -> 'Cutoffs':
+        """
+        Creates a Cutoffs object from a dictionary {<Parameter>: [<Operator>, <Limit>(, <Units>)]}, e.g.
+            Cutoffs.from_dict({'Volume': ['<', 0.5], 'Porosity': ['><', [0.1, 0.2]], 'P velocity': ['>', 3000, 'm/s']})
+        See the from_dict argument of Cutoffs()
+        """
+        return cls(cutoffs=cls.rules_from_dict(rules), name=name)
+
+    @staticmethod
+    def rules_from_dict(rules: dict) -> list:
+        """
+        The CutoffRule's of a dictionary {<Parameter>: [<Operator>, <Limit>(, <Units>)]}, named 'Cutoff 1', ...
+        """
+        def _quantity(_value, _units):
+            if isinstance(_value, pint.Quantity):
+                return _value if _units is None else _value.to(_units)
+            return Q_(float(_value), '' if _units is None else _units)
+
+        _rules = []
+        for _n, (_param, _spec) in enumerate(rules.items()):
+            if not isinstance(_spec, (list, tuple)) or len(_spec) not in (2, 3):
+                raise ValueError('The rule of {} must be [<Operator>, <Limit>] or [<Operator>, <Limit>, <Units>], '
+                                 'not {}'.format(_param, _spec))
+            _operator, _limit = _spec[0], _spec[1]
+            _units = _spec[2] if len(_spec) == 3 else None
+            if isinstance(_limit, (list, tuple)):
+                _limit = [_quantity(_v, _units) for _v in _limit]
+            else:
+                _limit = _quantity(_limit, _units)
+            _rules.append(CutoffRule(param=_param, operator=_operator, limit=_limit, name='Cutoff {}'.format(_n + 1)))
+        return _rules
 
     @property
     def cutoff_params(self):

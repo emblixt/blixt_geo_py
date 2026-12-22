@@ -521,8 +521,9 @@ class CrossPlotter:
             Intervals
             Object containing the working intervals
         :param cutoffs:
-            Cutoffs
-            Object containing the rules used for masks and classification
+            Cutoffs, or list of Cutoffs
+            The rules used for masks and classification. Each Cutoffs object becomes one class of the
+            ClassificationTable (its rules combined with AND), and the rules are listed in its CutoffRulesTable
         :param width:
             int
         :param height:
@@ -563,7 +564,7 @@ class CrossPlotter:
         self.cutoffs = cutoffs
         self._cutoffs_table = None
         if self.cutoffs is not None:
-            self._cutoffs_table = ClassificationTable(rules=self.cutoffs.cutoffs)
+            self._cutoffs_table = ClassificationTable(rules=self.cutoffs)
         self.active_cutoffs = []
 
         self.working_intervals = working_intervals
@@ -589,7 +590,13 @@ class CrossPlotter:
 
     @property
     def cutoffs_table(self):
+        """The ClassificationTable: the classes used as cutoffs"""
         return self._cutoffs_table
+
+    @property
+    def rules_table(self):
+        """The CutoffRulesTable of the cutoffs table: the rules the classes are made from"""
+        return None if self._cutoffs_table is None else self._cutoffs_table.rules_table
 
     @property
     def interval_table(self):
@@ -1276,8 +1283,8 @@ class CrossPlotter:
         ct_cds = None
         if self.cutoffs_table is not None:
             ct_cds = self.cutoffs_table.cds
-            ct_guis = self.cutoffs_table.draw(ct_cds, self.common_variables, self.common_units, verbose=verbose)
-            # ct_guis = table, table_buttons
+            # The rules table, and the classes table
+            ct_guis = self.cutoffs_table.draw(self.common_variables, self.common_units, verbose=verbose)
         else:
             ct_guis = [Div(text='', width=10, height=10)]*2
 
@@ -1395,7 +1402,7 @@ class CrossPlotter:
 
         def apply_mask_function():
             if self.cutoffs_table is not None and ct_cds is not None:
-                _mask_ct = self.cutoffs_table.create_mask(ct_cds, cds, verbose=True)
+                _mask_ct = self.cutoffs_table.create_mask(cds, verbose=True)
                 self.active_cutoffs = self.cutoffs_table.active_cutoffs(ct_cds)
             else:
                 _mask_ct = np.ones(len(cds.data['mask']), dtype=bool)
