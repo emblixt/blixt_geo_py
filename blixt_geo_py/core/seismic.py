@@ -988,7 +988,8 @@ class AvoAnalyzer:
                       points_cds: ColumnDataSource,
                       sections: dict,
                       width: int = 600,
-                      height: int = 300):
+                      height: int = 300,
+                      normalize: bool = True):
         """
         Lets the user move the extraction points in the seismic section of this AvoAnalyzer (only), and extracts the
         AVO amplitudes at the depth of these points from all the given "avo sections" (figures with amplitude vs.
@@ -1003,6 +1004,10 @@ class AvoAnalyzer:
         :param width:
         :param height:
             Size of the AVO plot in pixels
+        :param normalize:
+            bool
+            If True, each AVO curve is RMS normalized (see rms_normalize()), so that curves from sections with very
+            different amplitude levels (e.g. synthetic and real seismic) can be compared
         :return:
             points_table, avo_figure, avo_cds, update_avo
             Call update_avo() whenever the data of the sections has changed (the AVO curves are updated automatically
@@ -1016,7 +1021,7 @@ class AvoAnalyzer:
         def calc_avo() -> dict:
             _dict = avo_amplitudes_empty_dict()
             for _label, (_p, _marker) in sections.items():
-                _this = extract_avo_from_figure(points_cds, _p, _label, _marker)
+                _this = extract_avo_from_figure(points_cds, _p, _label, _marker, normalize=normalize)
                 for _key in _dict:
                     _dict[_key] += _this[_key]
             return _dict
@@ -1024,7 +1029,7 @@ class AvoAnalyzer:
         avo_cds = ColumnDataSource(calc_avo())
 
         p_avo = figure(width=width, height=height, tools='pan,wheel_zoom,box_zoom,reset',
-                       title='AVO at the extraction points')
+                       title='{}AVO at the extraction points'.format('Normalized ' if normalize else ''))
         p_avo.toolbar.logo = None
         legend_items = []
         for _label, (_p, _marker) in sections.items():
@@ -1036,10 +1041,14 @@ class AvoAnalyzer:
                                           line_color='black', size=8)
             legend_items.append(LegendItem(label=_label, renderers=[_renderer, _legend_glyph]))
         p_avo.add_layout(Legend(items=legend_items, click_policy='hide', label_text_font_size='10px'))
-        p_avo.add_tools(HoverTool(tooltips=[('', '@label'), ('Angle', '@angle{0.0}'),
-                                            ('Amplitude', '@amplitude{0.000}')]))
+        tooltips = [('', '@label'), ('Angle', '@angle{0.0}')]
+        if normalize:
+            tooltips += [('Normalized amplitude', '@amplitude{0.000}'), ('Amplitude', '@raw_amplitude{0.000}')]
+        else:
+            tooltips += [('Amplitude', '@amplitude{0.000}')]
+        p_avo.add_tools(HoverTool(tooltips=tooltips))
         p_avo.xaxis.axis_label = 'Incident angle [deg]'
-        p_avo.yaxis.axis_label = 'Amplitude'
+        p_avo.yaxis.axis_label = 'Normalized amplitude (RMS)' if normalize else 'Amplitude'
 
         def update_avo():
             avo_cds.data = calc_avo()
@@ -2090,17 +2099,34 @@ def get_image_renderer(p: figure):
 def avo_amplitudes_empty_dict() -> dict:
     """
     Empty data for the ColumnDataSource returned by AvoAnalyzer.draw_sections(), which follows the structure of
-    AvoAmplitudes.cds, plus the 'source' (name of the section the amplitudes are extracted from) and
-    'label' (legend text) columns
+    AvoAmplitudes.cds, plus the 'source' (name of the section the amplitudes are extracted from), 'label' (legend text)
+    and 'raw_amplitude' (the amplitude before any normalization) columns
     """
     return dict(use=[], name=[], color=[], marker=[], angle=[], sin2theta=[], amplitude=[], chi_angle=[],
-                eei_amplitude=[], source=[], label=[])
+                eei_amplitude=[], source=[], label=[], raw_amplitude=[])
+
+
+def rms_normalize(amplitudes) -> np.ndarray:
+    """
+    RMS normalization of an AVO curve:
+        A_norm(theta) = A(theta) / sqrt( 1/N * sum_i A(theta_i)**2 )
+    which brings curves with very different amplitude levels (e.g. synthetic and real seismic) to the same scale, while
+    keeping their sign and AVO behavior. NaNs are ignored in the RMS. A curve with zero (or no valid) amplitudes is
+    returned as NaN
+    """
+    amplitudes = np.asarray(amplitudes, dtype=float)
+    with np.errstate(invalid='ignore'):
+        rms = np.sqrt(np.nanmean(amplitudes ** 2)) if np.any(np.isfinite(amplitudes)) else np.nan
+    if not np.isfinite(rms) or rms == 0.:
+        return np.full(amplitudes.shape, np.nan)
+    return amplitudes / rms
 
 
 def extract_avo_from_figure(points_cds: ColumnDataSource,
                             p: figure,
                             source_label: str,
-                            marker: str = 'circle') -> dict:
+                            marker: str = 'circle',
+                            normalize: bool = False) -> dict:
     """
     Extracts the amplitude vs. incident angle at the depth of each point in points_cds, from the seismic image
     ("avo section", i.e. incident angle along the x-axis and depth along the y-axis) drawn in figure p.
@@ -2120,6 +2146,10 @@ def extract_avo_from_figure(points_cds: ColumnDataSource,
     :param marker:
         str
         Marker used for the amplitudes of this section
+    :param normalize:
+        bool
+        If True, each extracted curve (one per point) is RMS normalized, see rms_normalize(). The amplitudes before
+        normalization are kept in the 'raw_amplitude' column
     :return:
         dict
         Following the structure of avo_amplitudes_empty_dict()
@@ -2141,6 +2171,8 @@ def extract_avo_from_figure(points_cds: ColumnDataSource,
             continue
         _row = int(round((_y - y0) / dh * (n_rows - 1)))
         _color = points_cds.data['color'][_i]
+        _raw = values[_row, :].astype(float)
+        _amps = rms_normalize(_raw) if normalize else _raw
         for _j in range(n_cols):
             _dict['use'].append(True)
             _dict['name'].append(_name)
@@ -2148,7 +2180,8 @@ def extract_avo_from_figure(points_cds: ColumnDataSource,
             _dict['marker'].append(marker)
             _dict['angle'].append(float(angles[_j]))
             _dict['sin2theta'].append(float(np.sin(angles[_j] * np.pi / 180.) ** 2))
-            _dict['amplitude'].append(float(values[_row, _j]))
+            _dict['amplitude'].append(float(_amps[_j]))
+            _dict['raw_amplitude'].append(float(_raw[_j]))
             _dict['chi_angle'].append(np.nan)
             _dict['eei_amplitude'].append(np.nan)
             _dict['source'].append(source_label)

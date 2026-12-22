@@ -522,13 +522,19 @@ class TestPlot(unittest.TestCase):
             _row = int(round((_y - _image.glyph.y) / _image.glyph.dh * (_values.shape[0] - 1)))
             return _values[_row, :]
 
-        def extracted(_source, _name):
-            return np.array([_a for _a, _s, _n in zip(avo_cds.data['amplitude'], avo_cds.data['source'],
+        def extracted(_source, _name, _key='raw_amplitude'):
+            return np.array([_a for _a, _s, _n in zip(avo_cds.data[_key], avo_cds.data['source'],
                                                      avo_cds.data['name']) if _s == _source and _n == _name])
 
         name_0, y_0 = points_cds.data['name'][0], points_cds.data['y'][0]
         for _source, _column in [('Well synth', 'SYNTH'), ('Model synth', 'MODEL_SYNTH'), ('Seismic', 'SEISMIC')]:
-            np.testing.assert_allclose(image_row(figures[_column], y_0), extracted(_source, name_0))
+            raw = extracted(_source, name_0)
+            np.testing.assert_allclose(image_row(figures[_column], y_0), raw)
+            # The plotted curves are RMS normalized: same shape and sign as the raw curve, with an RMS of 1
+            normalized = extracted(_source, name_0, 'amplitude')
+            np.testing.assert_allclose(raw / np.sqrt(np.mean(raw ** 2)), normalized)
+            self.assertAlmostEqual(1., np.sqrt(np.mean(normalized ** 2)))
+        self.assertTrue(avo_figure.title.text.startswith('Normalized AVO'))
 
         # The AVO curves follow the well synthetic when the backus length changes
         before = extracted('Well synth', name_0)
