@@ -36,6 +36,48 @@ WELL_TABLE_COLUMNS = ('Color', 'Symbol', 'Content', 'KB', 'Water depth')
 MISSING_LOG_COLOR = '#f8d7da'
 
 
+def _expandable_well_rows(log_df: pd.DataFrame, well_columns: list[str]) -> pd.DataFrame:
+    """
+    Turns a well log table (see Project.well_log_table(), with an added bool 'Log_missing' column) into the rows of
+    the expandable Bokeh well log table: one 'well' row per well, followed by the 'log' rows of its logs.
+
+    The well row has the well information, 'n logs' (and how many of them do not appear in all wells) in the Log
+    column, the shallowest top and deepest base of its logs, and the depth type and units when all its logs share them.
+    The log rows have the log information, with empty Well and well information cells.
+
+    Extra columns: '_kind' ('well' or 'log'), '_group' (number of the well) and '_n_logs' (number of logs of the well)
+    """
+    rows = []
+    log_columns = [_c for _c in log_df.columns if _c not in ['Well', 'Log_missing'] + well_columns]
+    for _group, (_well, _df) in enumerate(log_df.groupby('Well', sort=False)):
+        _logs = _df[_df['Log'].notna()]
+        _n, _n_missing = len(_logs), int(_logs['Log_missing'].sum())
+        _row = {'Well': _well, **{_c: _df[_c].iloc[0] for _c in well_columns}}
+        _row.update({_c: None for _c in log_columns})
+        _txt = '{} log{}'.format(_n, '' if _n == 1 else 's')
+        if _n_missing:
+            _txt += ', {} not in all wells'.format(_n_missing)
+        _row['Log'] = _txt
+        for _c, _func in [('Top', 'min'), ('Base', 'max')]:
+            if _c in log_columns and _logs[_c].notna().any():
+                _row[_c] = getattr(_logs[_c], _func)()
+        for _c in ['Depth type', 'Depth units']:
+            if _c in log_columns and _logs[_c].nunique() == 1:
+                _row[_c] = _logs[_c].iloc[0]
+        rows.append({**_row, 'Log_missing': _n_missing > 0, '_kind': 'well', '_group': _group, '_n_logs': _n})
+        for _, _log in _logs.iterrows():
+            _row = {'Well': None, **{_c: None for _c in well_columns}, **{_c: _log[_c] for _c in log_columns}}
+            rows.append({**_row, 'Log_missing': bool(_log['Log_missing']), '_kind': 'log', '_group': _group,
+                         '_n_logs': _n})
+    df = pd.DataFrame(rows, columns=['Well'] + well_columns + log_columns + ['Log_missing', '_kind', '_group',
+                                                                             '_n_logs'])
+    # Keep the numeric columns numeric (the None cells of the well and log rows would otherwise make them object)
+    for _c in list(well_columns) + log_columns:
+        if _c in log_df.columns and pd.api.types.is_numeric_dtype(log_df[_c]):
+            df[_c] = pd.to_numeric(df[_c], errors='coerce')
+    return df
+
+
 class Project(object):
     def __init__(self,
                  load_from=None,
@@ -589,10 +631,16 @@ class Project(object):
 
     def bokeh_well_log_table(self, wells: str | list[str] | None = None, show_table: bool = True,
                              file_name: str | None = None, width: int = 1200, height: int | None = None,
-                             well_columns: list[str] | tuple[str, ...] = WELL_TABLE_COLUMNS):
+                             well_columns: list[str] | tuple[str, ...] = WELL_TABLE_COLUMNS,
+                             collapsed: bool = True):
         """
-        Creates a Bokeh DataTable of the well log table (see well_log_table()), where the Color column shows a
-        sample of the well color, and the Log cells of logs that do not appear in all wells are colored light red
+        Creates an expandable Bokeh DataTable of the well log table (see well_log_table()).
+
+        Each well has one row, with the well information, the number of logs, and the depth range of all its logs.
+        Click a well row (marked with a triangle) to show or hide the rows of its logs. This runs in the browser, so it
+        also works in a static html page.
+        The Color column shows a sample of the well color, and the Log cells of logs that do not appear in all wells
+        are colored light red. So is the Log cell of a well row, when any of its logs do not appear in all wells.
 
         :param wells:
             str or list of str
@@ -609,20 +657,28 @@ class Project(object):
             Width of the table in pixels
         :param height:
             int
-            Height of the table in pixels. Default fits all rows, up to 800 pixels
+            Height of the table in pixels. Default fits the shown rows, up to 800 pixels, and follows the rows as wells
+            are expanded or collapsed
         :param well_columns:
             list of str
             Columns of the 'Well settings' sheet that are added to the table
+        :param collapsed:
+            bool
+            If True (default), the table starts with only the well rows. If False, all wells start expanded
         :return:
             bokeh.models.DataTable
+            Its source holds the rows that are shown. The column '_kind' tells if a row is a 'well' or a 'log' row
         """
-        from bokeh.models import ColumnDataSource, DataTable, TableColumn, HTMLTemplateFormatter, NumberFormatter
+        from bokeh.models import (ColumnDataSource, CustomJS, DataTable, TableColumn, HTMLTemplateFormatter,
+                                  NumberFormatter)
         from bokeh.io import output_file, show
         from matplotlib.colors import to_hex
 
-        df = self.well_log_table(wells, well_columns=well_columns)
-        table_columns = list(df.columns)
-        missing = self.logs_not_in_all_wells(df)
+        log_df = self.well_log_table(wells, well_columns=well_columns)
+        table_columns = list(log_df.columns)
+        log_df['Log_missing'] = self.logs_not_in_all_wells(log_df)
+        df = _expandable_well_rows(log_df, list(well_columns))
+        missing = df.pop('Log_missing')
 
         def _to_hex(_c):
             try:
@@ -642,8 +698,9 @@ class Project(object):
             else:
                 df[_col] = [('' if (_v is None or (isinstance(_v, float) and pd.isna(_v))) else _v)
                             for _v in df[_col]]
-        # Added after the conversion above, so that it stays bool
+        # Added after the conversion above, so that they stay bool
         df['Log_missing'] = missing.tolist()
+        df['_expanded'] = [not collapsed] * len(df)
 
         color_formatter = HTMLTemplateFormatter(template=(
             '<% if (Color_hex) { %>'
@@ -653,23 +710,73 @@ class Project(object):
         log_formatter = HTMLTemplateFormatter(template=(
             '<div style="background:<%= Log_missing ? \'' + MISSING_LOG_COLOR + '\' : \'transparent\' %>;'
             'margin:0 -4px;padding:0 4px;height:100%"><%= value %></div>'))
+        # Well rows in bold, with a triangle that shows if the well is expanded. The log rows of a well are left empty
+        well_formatter = HTMLTemplateFormatter(template=(
+            '<% if (_kind == "well") { %><b style="cursor:pointer"><%= _n_logs > 0 ? (_expanded ? "&#9660; " : '
+            '"&#9654; ") : "&nbsp;&nbsp;&nbsp; " %><%= value %></b><% } %>'))
         # A dict, and not the DataFrame, avoids a pandas deprecation warning from Bokeh
-        source = ColumnDataSource(data={_col: df[_col].tolist() for _col in df.columns})
+        all_rows = ColumnDataSource(data={_col: df[_col].tolist() for _col in df.columns})
+        shown = [_k == 'well' or _e for _k, _e in zip(df['_kind'], df['_expanded'])]
+        source = ColumnDataSource(data={_col: [_v for _v, _s in zip(df[_col].tolist(), shown) if _s]
+                                        for _col in df.columns})
         columns = []
         for _col in table_columns:
-            if _col == 'Color' and has_color:
-                columns.append(TableColumn(field=_col, title=_col, formatter=color_formatter))
+            if _col == 'Well':
+                columns.append(TableColumn(field=_col, title=_col, formatter=well_formatter, sortable=False))
+            elif _col == 'Color' and has_color:
+                columns.append(TableColumn(field=_col, title=_col, formatter=color_formatter, sortable=False))
             elif _col == 'Log':
-                columns.append(TableColumn(field=_col, title=_col, formatter=log_formatter))
+                columns.append(TableColumn(field=_col, title=_col, formatter=log_formatter, sortable=False))
             elif _col in numeric:
                 _format = '0' if _col == 'Samples' else '0.0'
-                columns.append(TableColumn(field=_col, title=_col, formatter=NumberFormatter(format=_format)))
+                columns.append(TableColumn(field=_col, title=_col, sortable=False,
+                                           formatter=NumberFormatter(format=_format, nan_format='', null_format='')))
             else:
-                columns.append(TableColumn(field=_col, title=_col))
+                columns.append(TableColumn(field=_col, title=_col, sortable=False))
 
-        if height is None:
-            height = min(800, 30 + 25 * max(len(df), 1))
-        table = DataTable(source=source, columns=columns, width=width, height=height, index_position=None)
+        # Without a given height, the table follows the number of shown rows, up to 800 pixels
+        auto_height = height is None
+        if auto_height:
+            height = min(800, 30 + 25 * max(sum(shown), 1))
+        # Sorting and reordering would mix the rows of the wells
+        table = DataTable(source=source, columns=columns, width=width, height=height, index_position=None,
+                          sortable=False, reorderable=False)
+
+        # Clicking a well row (which selects it) shows or hides its log rows
+        toggle = CustomJS(args=dict(source=source, all_rows=all_rows, table=table, auto_height=auto_height),
+                          code="""
+            const selected = source.selected.indices;
+            if (selected.length == 0) {
+                return;
+            }
+            const row = selected[0];
+            source.selected.indices = [];
+            if (source.data['_kind'][row] != 'well' || source.data['_n_logs'][row] == 0) {
+                return;
+            }
+            const all = all_rows.data;
+            const group = source.data['_group'][row];
+            for (let i = 0; i < all['_group'].length; i++) {
+                if (all['_group'][i] == group) {
+                    all['_expanded'][i] = !all['_expanded'][i];
+                }
+            }
+            const shown = [];
+            for (let i = 0; i < all['_kind'].length; i++) {
+                if (all['_kind'][i] == 'well' || all['_expanded'][i]) {
+                    shown.push(i);
+                }
+            }
+            const data = {};
+            for (const key of Object.keys(all)) {
+                data[key] = shown.map((i) => all[key][i]);
+            }
+            source.data = data;
+            if (auto_height) {
+                table.height = Math.min(800, 30 + 25 * Math.max(shown.length, 1));
+            }
+        """)
+        source.selected.js_on_change('indices', toggle)
 
         if show_table:
             if file_name is None:

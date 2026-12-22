@@ -341,10 +341,39 @@ class ProjectTestCase(unittest.TestCase):
             self.assertIn('Samples', txt)
 
         with self.subTest('Bokeh'):
+            from bokeh.models import CustomJS
             table = wp.bokeh_well_log_table(show_table=False)
             self.assertIsInstance(table, DataTable)
-            self.assertEqual(len(df), len(table.source.data['Well']))
             self.assertListEqual(list(df.columns), [_c.field for _c in table.columns])
+            # The table starts collapsed, with one row per well
+            data = table.source.data
+            self.assertListEqual([_w.name for _w in wp.wells], data['Well'])
+            self.assertTrue(all(_k == 'well' for _k in data['_kind']))
+            for _w, _n, _txt in zip(data['Well'], data['_n_logs'], data['Log']):
+                self.assertEqual(len(wp.get_well(_w).logs), _n)
+                self.assertTrue(_txt.startswith('{} log'.format(int(_n))))
+            # The well row has the depth range of all the logs of the well
+            for _w, _top, _base in zip(data['Well'], data['Top'], data['Base']):
+                _rows = df[df['Well'] == _w]
+                self.assertAlmostEqual(_rows['Top'].min(), _top)
+                self.assertAlmostEqual(_rows['Base'].max(), _base)
+            # Clicking a well row (selecting it) shows or hides its logs, in the browser
+            toggles = [_c for _c in table.source.selected.js_property_callbacks['change:indices']
+                       if isinstance(_c, CustomJS)]
+            self.assertEqual(1, len(toggles))
+            all_rows = toggles[0].args['all_rows'].data
+            self.assertEqual(len(df) + len(wp.wells), len(all_rows['Well']))
+            self.assertTrue(table.height < 800)
+
+            # Expanded, each well row is followed by the rows of its logs, with empty well cells
+            table = wp.bokeh_well_log_table(show_table=False, collapsed=False)
+            data = table.source.data
+            self.assertEqual(len(df) + len(wp.wells), len(data['Well']))
+            logs = [(_l, _t) for _k, _l, _t in zip(data['_kind'], data['Log'], data['Log type']) if _k == 'log']
+            self.assertListEqual(list(zip(df['Log'], df['Log type'])), logs)
+            self.assertTrue(all(_w == '' for _k, _w in zip(data['_kind'], data['Well']) if _k == 'log'))
+            self.assertListEqual(df['Samples'].astype(float).tolist(),
+                                 [_s for _k, _s in zip(data['_kind'], data['Samples']) if _k == 'log'])
             # Without a Color column, there is no color sample
             table = wp.bokeh_well_log_table(show_table=False, well_columns=['KB'])
             self.assertNotIn('Color_hex', table.source.data)
@@ -352,7 +381,7 @@ class ProjectTestCase(unittest.TestCase):
             # The colors are converted to hex for the color sample in the table
             for _color, _hex in zip(table.source.data['Color'], table.source.data['Color_hex']):
                 if _color:
-                    self.assertTrue(_hex is None or _hex.startswith('#'))
+                    self.assertTrue(_hex is None or _hex == '' or _hex.startswith('#'))
 
         with self.subTest('Logs not in all wells'):
             import copy
@@ -360,7 +389,7 @@ class ProjectTestCase(unittest.TestCase):
             # With only one well loaded, every log appears in all wells
             self.assertFalse(Project.logs_not_in_all_wells(wp.well_log_table()).any())
             self.assertNotIn('*', wp.print_well_log_table())
-            self.assertFalse(any(wp.bokeh_well_log_table(show_table=False).source.data['Log_missing']))
+            self.assertFalse(any(wp.bokeh_well_log_table(show_table=False, collapsed=False).source.data['Log_missing']))
 
             # Add a second well that only has a copy of the first log of the first well, with the log name in upper
             # case, as log names are compared regardless of case. Then all the other logs of the first well are
@@ -393,10 +422,20 @@ class ProjectTestCase(unittest.TestCase):
 
             # In the Bokeh table, the Log cells of the missing logs get a light red background
             from blixt_geo_py.core.project import MISSING_LOG_COLOR
-            table = wp.bokeh_well_log_table(show_table=False)
-            self.assertListEqual(missing.tolist(), table.source.data['Log_missing'])
+            table = wp.bokeh_well_log_table(show_table=False, collapsed=False)
+            data = table.source.data
+            self.assertListEqual(missing[df['Log'].notna()].tolist(),
+                                 [_m for _k, _m in zip(data['_kind'], data['Log_missing']) if _k == 'log'])
             log_column = [_c for _c in table.columns if _c.field == 'Log'][0]
             self.assertIn(MISSING_LOG_COLOR, log_column.formatter.template)
+            # The well rows tell how many of their logs are not in all wells, and are then also colored
+            well_rows = {_w: (_t, _m) for _k, _w, _t, _m in zip(data['_kind'], data['Well'], data['Log'],
+                                                                 data['Log_missing']) if _k == 'well'}
+            n_missing = sum(expected.values())
+            self.assertEqual(('{} logs, {} not in all wells'.format(len(first_well.logs), n_missing), True),
+                             well_rows[first_well.name])
+            self.assertEqual(('1 log', False), well_rows['OTHER_WELL'])
+            self.assertEqual(('0 logs', False), well_rows['EMPTY_WELL'])
             wp.wells.remove(other_well)
             wp.wells.remove(empty_well)
 

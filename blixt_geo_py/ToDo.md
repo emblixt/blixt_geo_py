@@ -200,6 +200,7 @@ Collected on 2026-11-03. Each item gives the file (relative to this folder), the
 - Setting the well style and working intervals is not working properly in CrossPlotter. Test it first to diagnose the problem, then we can try to fix it
 - The model synthetics doesn't update in compare_synth_with_seismic() when updating the wavelet central frequency 
 - Make sure all functions that display a bokeh DataTable can have a title. Then make that these titles are displayed wherever they are used. 
+- The Model Layers in 
 
 ### ~~Add AvoAnalyzer to compare_synth_with_seismic~~ (compare_synth_with_seismic(..., avo_analysis=True, extraction_points=None) returns (points_table, avo_figure) as two extra elements. Uses AvoAnalyzer.draw_sections() and extract_avo_from_figure() in core/seismic.py. Test in test_plot_logs.test_compare_seismic_avo_analysis)
 - ~~I would like to add AVO "extraction points" to the well synthetics column (well_synth_idx) of compare_synth_with_seis(), similar to how it is done in laminar_model() in PL1294S.py~~ (the grid is then drawn with draw_ext_toolbar(), and returned as Row(gridplot, toolbar))
