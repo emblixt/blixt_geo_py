@@ -533,6 +533,72 @@ def read_general_ascii_GENERAL(
     return data, units
 
 
+# Columns of the 'Well logs' sheet of the project table that don't contain log names
+_WELL_LOGS_NON_LOG_COLUMNS = ('las file', 'use this file', 'given well name', 'note')
+
+
+def _rename_string_of_row(table: pd.DataFrame, i: int) -> str | None:
+    """
+    Returns the renaming of the logs ('OLD->new', comma separated) given in the log name columns of row i of the
+    'Well logs' sheet of the project table, or None if there is none. interpret_rename_string() interprets it
+    """
+    from blixt_geo_py.utils.utils import isnan
+    pairs = []
+    for key in list(table.keys()):
+        if key.lower() in _WELL_LOGS_NON_LOG_COLUMNS:
+            continue
+        val = table[key][i]
+        if isnan(val):
+            continue
+        pairs += [_name for _name in make_clean_list(val) if '->' in _name]
+    return ', '.join(pairs) if len(pairs) > 0 else None
+
+
+def rename_logs_from_project_table(project_table: str, las_file: str, working_dir: str | None = None) -> dict | None:
+    """
+    Returns the renaming of the logs ({new name: old name}, as interpret_rename_string()) given for las_file in the
+    'Well logs' sheet of the project table (the 'OLD->new' entries in the log name columns), or None if there is none.
+    A las file name in the table that is not a full path is relative to working_dir (or the current folder)
+
+    :param project_table:
+        str
+        Full filename of the project table .xlsx file
+    :param las_file:
+        str
+        Full filename of the las file
+    :param working_dir:
+        str
+        Folder that the las file names in the table are relative to. Default is the folder of the project table
+    """
+    from blixt_geo_py.utils.utils import print_info
+    table = pd.read_excel(project_table, sheet_name='Well logs', header=1)
+    if working_dir is None:
+        working_dir = os.path.dirname(project_table)
+
+    def _same(_file):
+        return os.path.normcase(os.path.abspath(_file))
+
+    pairs = []
+    listed = False
+    for i, _file in enumerate(table['las file']):
+        if not isinstance(_file, str):
+            continue
+        _path = test_file_path(_file, working_dir)
+        if _path is False or _same(_path) != _same(las_file):
+            continue
+        listed = True
+        _rename_string = _rename_string_of_row(table, i)
+        if _rename_string is not None:
+            pairs.append(_rename_string)
+    if not listed:
+        print_info('{} is not listed in the Well logs sheet of {}. Logs are not renamed'.format(
+            os.path.basename(las_file), os.path.basename(project_table)), 'warning', logger)
+        return None
+    if len(pairs) == 0:
+        return None
+    return interpret_rename_string(', '.join(pairs))
+
+
 def project_wells_new(filename, working_dir, sheet_name=None, do_rename=False, selected_wells=None):
     """
     Returns a dictionary containing the requested wells from the project excel table
@@ -602,7 +668,6 @@ def project_wells_new(filename, working_dir, sheet_name=None, do_rename=False, s
                 wells_in_use.append(fix_well_name(ans))
             temp_dict = {}
             log_dict = {}
-            translate_to_string = ''
             for key in list(table.keys()):
                 if (key.lower() == 'las file') or (key.lower() == 'use this file'):
                     continue
@@ -627,7 +692,6 @@ def project_wells_new(filename, working_dir, sheet_name=None, do_rename=False, s
                         this_cleaned_list = []
                         for log_name in this_list:
                             if '->' in log_name:
-                                translate_to_string += '{}, '.format(log_name)
                                 if do_rename:
                                     this_cleaned_list.append(log_name.split('->')[1].lower().strip())
                                 else:
@@ -637,10 +701,7 @@ def project_wells_new(filename, working_dir, sheet_name=None, do_rename=False, s
                         for log_name in this_cleaned_list:
                             log_dict[log_name] = key
                 temp_dict['logs'] = log_dict
-                if len(translate_to_string) == 0:
-                    temp_dict['Translate log names'] = None
-                else:
-                    temp_dict['Translate log names'] = translate_to_string.rstrip(', ')
+                temp_dict['Translate log names'] = _rename_string_of_row(table, i)
             # avoid las file names which aren't correctly given as strings
             if not isinstance(table['las file'][i], str):
                 temp_file = False

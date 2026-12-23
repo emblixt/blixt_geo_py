@@ -2,7 +2,7 @@
 """
 Module for handling wells
 The goal is to have one Well object, which contains "all" the well specific
-information (with a minimum required set), and a log (or curve) object for each
+information (with a minimum required set), and a LogCurve object for each
 log.
 
 A well can only have one trajectory
@@ -11,9 +11,6 @@ It should be possible to save a Well object as a las or json file.
 It should be possible to add and remove logs from a Well object
 It should be possible to do fluid replacement etc. on logs
 Use inspiration from RokDoc how to classify the different logs
-Use the WellsAndLogs_template.xlsx to add the plotting style of the well
-and of the different log types
-Take inspiration from obspy and converter to create these objects
 :copyright:
 :license:
     GNU Lesser General Public License, Version 3
@@ -41,6 +38,37 @@ from blixt_geo_py import ureg, Q_
 # global variables
 supported_version = {2.0, 3.0}
 logger = logging.getLogger(__name__)
+
+def _is_length_unit(unit: str | None) -> bool:
+    """ True if unit (as given in a las file, e.g. 'M' or 'F') is a length unit, like m or ft """
+    from blixt_geo_py.core.log_curve import fix_units_for_pint
+    if not unit:
+        return False
+    try:
+        return ureg.Unit(fix_units_for_pint(unit)).dimensionality == ureg.Unit('m').dimensionality
+    except Exception:  # pint raises several kinds of errors for unknown units
+        return False
+
+
+def _merge_md_logs(old: LogCurve, new: LogCurve) -> LogCurve:
+    """
+    Returns the 'md' log of a well that has the two 'md' logs old and new (e.g. from two las files).
+    If the depth range of one contains the other, that one is returned (old if they are equal).
+    Otherwise, a new 'md' log is returned that has the depths of both (in m), so that it covers both ranges
+    """
+    if (old.top <= new.top) and (old.base >= new.base):
+        return old
+    if (new.top <= old.top) and (new.base >= old.base):
+        return new
+    _md = np.union1d(old.depth.depth.to('m').magnitude, new.depth.depth.to('m').magnitude)
+    _md = _md[~np.isnan(_md)]
+    depth = Depth(Q_(_md, 'm'), depth_type='md')
+    return LogCurve(
+        'md', depth.depth, depth, 'MD', old.well,
+        style=dict(full_name='Measured depth', name='md', units='m'),
+        header={'orig_filename': old.header.orig_filename,
+                'note': 'MD log merged from {} and {}'.format(old.header.orig_filename, new.header.orig_filename)})
+
 
 def check_depth_type(input_lc: LogCurve, depth_type: str = 'md') -> bool:
     """
@@ -309,6 +337,8 @@ class Well(object):
             'overwrite': Overwrite old log
             'ask': Ask to overwrite or ignore
             'ignore': new log is ignored if a log of same name exists from before
+            A well has only one 'md' log, regardless of if_log_exists: of the old and the new 'md', the one whose
+            depth range contains the other is kept. Otherwise they are merged, see _merge_md_logs()
         :return:
         """
         log_name_list = self.get_log_names
@@ -316,7 +346,9 @@ class Well(object):
             self.logs = [log_curve]
         elif log_curve.name in log_name_list:
             _index = log_name_list.index(log_curve.name)
-            if if_log_exists == 'overwrite':
+            if log_curve.name == 'md':
+                self.logs[_index] = _merge_md_logs(self.logs[_index], log_curve)
+            elif if_log_exists == 'overwrite':
                 self.logs[_index] = log_curve
             elif if_log_exists == 'ask':
                 response = input('Log curve ({}) exists! Overwrite? ["No"]:'.format(log_curve.name)) or "No"
@@ -396,41 +428,59 @@ class Well(object):
     def read_las(self, file_name: str, verbose: bool = False, encoding: str = 'UTF8',
                  log_table: LogTable | None = None,
                  ignore_header: bool = False,
-                 rename_logs: dict | None = None,
+                 rename_logs: dict | str | None = None,
                  if_log_exists: str = 'overwrite',
-                 template_file: str | None = None):
+                 template_file=None,
+                 only_md: bool = True) -> dict:
         """
-        Uses the log_curve.py function 'read_las()' to read a las file
+        Reads a las file, and adds its logs to this well. This is the main entry point for reading las files. The file
+        is parsed with lasio, see blixt_geo_py.io.io.read_las_file()
+
+        The depth of the las file is always read, and added as the log 'md' (in m). The depth curve is found by its
+        name (any name in blixt_geo_py.utils.definitions.rename_well_logs['depth'], e.g. DEPT), or else it is the first
+        curve of the file, if that has a length unit. A well has only one 'md' log: when the well already has one,
+        the two are combined so that the 'md' covers the depth ranges of both, see add_log().
+        If no depth curve, or no depth unit, is found, a warning is given and no logs are added
 
         :param file_name:
         :param verbose:
+            Not used, kept for backwards compatibility
         :param encoding:
+            str
+            If reading with this encoding fails, lasio tries to detect the encoding
         :param log_table:
             LogTable
             Object which contains which log types, and associated and which log(s) to use for each log type
-            When this is specified, we only load those logs that are listed
+            When this is specified, we only load those logs that are listed (plus the 'md')
         :param ignore_header:
         :param rename_logs:
-            dict
-            E.G.
+            dict or str
+            dict, E.G.
             {'depth': ['DEPT', 'MD']}
             where the key is the wanted well log name, and the value list is a list of well log names to translate from
+            str: full filename of the project table .xlsx file. The renaming ('OLD->new') given for this las file in
+            the 'Well logs' sheet is used
         :param if_log_exists:
             str
-            Describes what to do if the log exists from before
+            Describes what to do if the log exists from before ('md' excepted, see above)
             'overwrite': Overwrite old log
             'ask': Ask to overwrite or ignore
             'ignore': new log is ignored if a log of same name exists from before
         :param template_file:
-            str
-            full filename of .xlsx file that contains templates of each log type.
+            str or Template
+            str: full filename of .xlsx file that contains templates of each log type.
             Of the format used by the project_table.xlsx file
             Kelly bushing, water depth and other information is also extracted from the file
+            Template: used as the style of the logs
+        :param only_md:
+            bool
+            If True, only a depth curve in MD is accepted. Files that only have a TVD, TWT or OWT curve are skipped
         :return:
+            dict
+            the standard info about the well and curves extracted from the las file, see read_las_file()
         """
-        from blixt_geo_py.core.log_curve import read_las as _read_las
-        log_curves, well_dict = _read_las(file_name, verbose=verbose, encoding=encoding, log_table=log_table,
-                                          template=template_file, rename_logs=rename_logs, only_md=True)
+        log_curves, well_dict = self._las_log_curves(file_name, encoding=encoding, log_table=log_table,
+                                                     template=template_file, rename_logs=rename_logs, only_md=only_md)
 
         if self.header.name is None:
             self.header.name = well_dict['well_info'].get('well', {}).get('value')
@@ -450,8 +500,104 @@ class Well(object):
         if not ignore_header:
             self.header = add_headers(self.header, well_dict, [], None)
 
-        if template_file is not None:
+        if isinstance(template_file, str) and self.name is not None:
             self.read_well_settings(template_file)
+
+        return well_dict
+
+    @staticmethod
+    def _las_log_curves(file_name: str, encoding: str = 'UTF8', log_table: LogTable | None = None,
+                        template=None, rename_logs: dict | str | None = None,
+                        only_md: bool = True) -> (dict, dict):
+        """
+        Reads a las file, and returns a LogCurve for each, or selected, log in it, plus the 'md' log.
+        See read_las()
+
+        :return:
+            tuple with two dicts
+            first dict contains a log_name: LogCurve "key: value" pair for each log, the 'md' log first.
+            Empty if no valid depth was found
+            second dict contains the standard info about the well and curves extracted from the las file
+        """
+        import blixt_geo_py.utils.definitions as rud
+        from blixt_geo_py.core.core import Template
+        from blixt_geo_py.core.log_curve import find_depth_parameter, fix_units_for_pint, _template_dict
+        from blixt_geo_py.io.io import read_las_file, rename_logs_from_project_table
+
+        base_name = os.path.basename(file_name)
+        if isinstance(rename_logs, str):
+            rename_logs = rename_logs_from_project_table(rename_logs, file_name)
+        well_dict, data = read_las_file(file_name, encoding=encoding, rename_logs=rename_logs)
+        well_name = well_dict['well_info'].get('well', {}).get('value')
+
+        # Find the depth curve, by name, or else the first curve (the index curve) of the file
+        depth_key, depth_type = find_depth_parameter(list(data.keys()), only_md=only_md)
+        if depth_key is None and len(data) > 0:
+            # The first curve is only used as MD when it has a length unit, and isn't a TVD
+            _first = list(data.keys())[0]
+            if _first not in ('tvd', 'twt', 'owt') and _is_length_unit(well_dict['curve'][_first]['unit']):
+                depth_key, depth_type = _first, 'md'
+                print_info('{}: No curve has a known depth name ({}). Using the first curve, {}, as MD'.format(
+                    base_name, ', '.join(rud.rename_well_logs['depth']), _first), 'warning', logger)
+        if depth_key is None:
+            print_info('No valid depth parameter was found in {}, which contains: {}. Skipping the file'.format(
+                base_name, ', '.join(data.keys())), 'warning', logger)
+            return {}, well_dict
+        depth_units = well_dict['curve'][depth_key]['unit']
+        if depth_units == '':
+            # Fall back on the units of the start depth in the well info section
+            depth_units = well_dict['well_info'].get('strt', {}).get('unit', '')
+            if depth_units == '':
+                print_info('No valid depth unit was found in {} for depth {}. Skipping the file'.format(
+                    base_name, depth_key), 'warning', logger)
+                return {}, well_dict
+        depth_units = fix_units_for_pint(depth_units)
+
+        def _depth() -> Depth:
+            # Each LogCurve gets its own Depth object
+            return Depth(Q_(data[depth_key], depth_units), depth_type=depth_type)
+
+        # The depth is always read, as the 'md' log
+        output = {}
+        if depth_type == 'md':
+            _md = _depth()
+            output['md'] = LogCurve(
+                'md', _md.depth, _md, 'MD', well_name,
+                style=dict(full_name='Measured depth', name='md', units=str(_md.depth.units)),
+                header={'orig_filename': file_name, 'note': 'MD log taken from {}'.format(depth_key)})
+
+        # Read all logs, or only those requested in the log_table. Other depth curves are not read as logs
+        depth_names = [_x.lower() for _x in rud.rename_well_logs['depth']] + ['md', depth_key]
+        if log_table is None:
+            log_names = [_key for _key in data if _key not in depth_names]
+            log_types = [None] * len(log_names)
+        else:
+            log_names, log_types = log_table.log_names, log_table.log_types
+
+        template_dict = _template_dict(template)
+
+        for _key, _log_type in zip(log_names, log_types):
+            _key = _key.lower()
+            if _key in ('md', depth_key):
+                continue
+            if _key not in data:
+                print_info('Log {} is not found in {}'.format(_key, base_name), 'warning', logger)
+                continue
+            style = None
+            if template_dict is not None and _log_type in template_dict:
+                style = Template(**template_dict[_log_type])
+                style.name = _key
+
+            output[_key] = LogCurve(
+                _key,
+                Q_(data[_key], fix_units_for_pint(well_dict['curve'][_key]['unit'])),
+                _depth(),
+                _log_type,
+                well_name,
+                style=style,
+                header={'orig_filename': file_name})
+
+        return output, well_dict
 
     def read_well_settings(self, template_file: str):
         """
@@ -715,9 +861,9 @@ class Well(object):
                     ', '.join(
                         [self.templates()[_k].units  for _k in self.templates() if self.templates()[_k].units is not None])))
             for _log in list(_data.keys()):
-                # Always keep the depth: 'depth' is the MD added above, used e.g. by the working intervals mask in
-                # the CrossPlotter. 'dept' is kept as before
-                if _log not in log_table.log_names + ['dept', 'depth']:
+                # Always keep the depth: 'md' is the MD log read from the las file, and 'depth' the MD added above,
+                # used e.g. by the working intervals mask in the CrossPlotter
+                if _log not in log_table.log_names + ['md', 'depth']:
                     try:
                         _data.pop(_log)
                     except KeyError:

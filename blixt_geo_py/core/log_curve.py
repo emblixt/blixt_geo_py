@@ -1368,11 +1368,14 @@ def find_depth_parameter(parameters, only_md=False):
 
 def read_las(file_name: str, verbose: bool = False, encoding: str = 'UTF8',
              log_table = None, template: Template | str | None = None,
-             rename_logs: dict | None = None,
+             rename_logs: dict | str | None = None,
              only_md: bool = True) -> (dict, dict):
     """
-    Returns a LogCurve object for each, or selected, log in las file, packed in a dict
-    The las file is parsed with lasio, see blixt_geo_py.io.io.read_las_file()
+    Returns a LogCurve object for each, or selected, log in las file, packed in a dict.
+    The 'md' log (the depth of the las file, in m) is always included.
+
+    The main entry point for reading las files is Well.read_las(). This function reads the file into a new Well,
+    returns its logs, and throws the Well away. See Well.read_las() for the details
 
     If no depth curve, or no depth unit, is found, a warning is given and the first dict is empty
 
@@ -1390,10 +1393,11 @@ def read_las(file_name: str, verbose: bool = False, encoding: str = 'UTF8',
         str or Template object
         if str, it is the full filename of .xlsx file that contains templates of each log type.
     :param rename_logs:
-        dict
+        dict or str
         E.G.
         {'depth': ['DEPT', 'MD']}
         where the key is the wanted well log name, and the value list is a list of well log names to translate from
+        str: full filename of the project table .xlsx file, whose renaming for this las file is used
     :param only_md:
         bool
         If true it will only search and return logs with depth type = MD,
@@ -1403,58 +1407,12 @@ def read_las(file_name: str, verbose: bool = False, encoding: str = 'UTF8',
         first dict contains a log_name: LogCurve "key: value" pair for log in the las file
         second dict contains the standard info about the well and curves extracted from the las file
     """
-    from blixt_geo_py.utils.utils import print_info
-    from blixt_geo_py.io.io import read_las_file
+    from blixt_geo_py.core.well import Well
 
-    base_name = os.path.basename(file_name)
-    well_dict, data = read_las_file(file_name, encoding=encoding, rename_logs=rename_logs)
-    well_name = well_dict['well_info'].get('well', {}).get('value')
-
-    # Find the depth curve, and its units
-    depth_key, depth_type = find_depth_parameter(list(data.keys()), only_md=only_md)
-    if depth_key is None:
-        print_info('No valid depth parameter was found in {}, which contains: {}. Skipping the file'.format(
-            base_name, ', '.join(data.keys())), 'warning', logger)
-        return {}, well_dict
-    depth_units = well_dict['curve'][depth_key]['unit']
-    if depth_units == '':
-        # Fall back on the units of the start depth in the well info section
-        depth_units = well_dict['well_info'].get('strt', {}).get('unit', '')
-        if depth_units == '':
-            print_info('No valid depth unit was found in {} for depth {}. Skipping the file'.format(
-                base_name, depth_key), 'warning', logger)
-            return {}, well_dict
-    depth_units = fix_units_for_pint(depth_units)
-
-    # Read all logs, or only those requested in the log_table
-    if log_table is None:
-        log_names, log_types = list(data.keys()), [None] * len(data)
-    else:
-        log_names, log_types = log_table.log_names, log_table.log_types
-
-    template_dict = _template_dict(template)
-
-    output = {}
-    for _key, _log_type in zip(log_names, log_types):
-        _key = _key.lower()
-        if _key not in data:
-            print_info('Log {} is not found in {}'.format(_key, base_name), 'warning', logger)
-            continue
-        style = None
-        if template_dict is not None and _log_type in template_dict:
-            style = Template(**template_dict[_log_type])
-            style.name = _key
-
-        output[_key] = LogCurve(
-            _key,
-            Q_(data[_key], fix_units_for_pint(well_dict['curve'][_key]['unit'])),
-            Depth(Q_(data[depth_key], depth_units), depth_type=depth_type),
-            _log_type,
-            well_name,
-            style=style,
-            header={'orig_filename': file_name})
-
-    return output, well_dict
+    well = Well()
+    well_dict = well.read_las(file_name, encoding=encoding, log_table=log_table, ignore_header=True,
+                              rename_logs=rename_logs, template_file=template, only_md=only_md)
+    return {_lc.name: _lc for _lc in (well.logs or [])}, well_dict
 
 
 def _template_dict(template: Template | str | None) -> dict | None:

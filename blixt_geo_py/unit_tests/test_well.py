@@ -119,7 +119,7 @@ class WellTestCase(unittest.TestCase):
         cr2 = CutoffRule('phie', '>', Q_(0.1, ''))
         ct = Cutoffs([cr1, cr2])
         w_dict = w3.dict(cutoffs=ct, use_cutoffs=True)
-        depth = Depth(w_dict['dept'])
+        depth = Depth(w_dict['md'])  # the depth of the las file is always read as 'md'
         lc_vcl = LogCurve('vcl', w_dict['vcl'], depth, log_type='Volume')
         if not lc_vcl.is_evenly_spaced:
             print(' vcl log is not evenly spaced')
@@ -130,7 +130,7 @@ class WellTestCase(unittest.TestCase):
             print(' phie log is not evenly spaced')
         w4.add_log(lc_phie)
 
-        lc_dept = LogCurve('dept', w_dict['dept'], depth, log_type='MD')
+        lc_dept = LogCurve('dept', w_dict['md'], depth, log_type='MD')
         if not lc_dept.is_evenly_spaced:
             print(' dept log is not evenly spaced')
         w4.add_log(lc_dept)
