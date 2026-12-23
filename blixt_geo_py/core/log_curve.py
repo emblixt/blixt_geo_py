@@ -67,6 +67,7 @@ class Depth(object):
         if verbose:
             print(depth_type, units)
         _depth = handle_depth(depth, depth_units=units, depth_type=depth_type, verbose=verbose)
+        _check_positive_downwards(_depth.magnitude, depth_type)
 
         self.depth = _depth
         self.depth_type = depth_type.lower()
@@ -153,7 +154,7 @@ class Depth(object):
 
         unique_depth_values = np.array(list(set(list(all_depth_values))))
         unique_depth_values.sort()
-        return Depth(Q_(unique_depth_values, self.units))
+        return Depth(Q_(unique_depth_values, self.units), depth_type=self.depth_type)
 
 
     # I'm trying to "protect" the depth_type from being updated, BUT that stops me from setting it in the first place!
@@ -218,25 +219,29 @@ class LogCurve(object):
         """
         from blixt_geo_py.core.core import Template, Header
         from blixt_geo_py.utils.utils import print_info
+        if not isinstance(depth, Depth):
+            raise IOError('Depth must be a Depth object, not {}'.format(type(depth)))
+        if not isinstance(log_data, pint.Quantity):
+            raise IOError('log_data of {} must be a pint.Quantity (data with units), not {}'.format(
+                name, type(log_data)))
         if len(log_data) != len(depth):
             raise IOError('Length of log_data ({}) must equal length of depth ({})'.format(
                 len(log_data), len(depth)))
-        if not isinstance(depth, Depth):
-            raise IOError('Depth must be a Depth object')
-        # self.name = name
+        # An empty name or well name counts as not given
+        name = name if name != '' else None
+        well = well if well != '' else None
         self._name = name
         self.data = log_data
         self.depth = depth
-        # self.well = well
         self._well = well
 
         if style is None:
             style = Template()
         elif isinstance(style, dict):
-            style = Template(**style)
+            style = Template.from_dict(style)
         elif isinstance(style, Template):
-            # This case is handled later in init()
-            pass
+            # A copy, so that the style of another LogCurve (or a Template from a TemplatesTable) is not changed
+            style = deepcopy(style)
         else:
             raise TypeError('style must be either a dict or a Template, not {}'.format(type(style)))
 
@@ -256,23 +261,19 @@ class LogCurve(object):
         if self._well is not None:
             self.header.well = self._well  # self.well wins over self.header.well
             style.well = self._well
+        elif self.header.well is None and style.well is not None:
+            self._well = style.well
+            self.header.well = style.well
 
+        # The log type given here wins over the one in the header
         if log_type is None:
-            if self.header.log_type is not None:
-                self.log_type = self.header.log_type
-            else:
-                self.log_type = None
+            self.log_type = self.header.log_type
         else:
             if (self.header.log_type is not None) and (self.header.log_type != log_type):
-                warn_txt = 'Log type in header ({}), does not match given log type ({})'.format(
-                    self.header.log_type, log_type)
-                warn_txt += '\nFix inconsistency and try again'
+                warn_txt = '{}: Log type in header ({}) does not match the given log type ({}). Using {}'.format(
+                    name, self.header.log_type, log_type, log_type)
                 print_info(warn_txt, 'warning', logger)
-                raise IOError(warn_txt)
-            else:
-                self.log_type = log_type
-                if self.header.log_type is None:
-                    self.header.log_type = log_type
+            self.log_type = log_type  # also sets header.log_type, see __setattr__
 
         # If the style Template contains a unit, which is not None, then we should convert the data to this
         # unit if it is not already using those units.
@@ -322,6 +323,18 @@ class LogCurve(object):
         if key == 'log_type':
             self.header.log_type = value
         super().__setattr__(key, value)
+        if key == 'data' and '_style' in self.__dict__:
+            self._align_style_units()
+
+    def _align_style_units(self):
+        """ Makes sure that the units of the style describe the units of the data """
+        _style_units = self._style.units
+        try:
+            aligned = _style_units is not None and is_equivalent(self.data.units, ureg.Unit(_style_units))
+        except (pint.UndefinedUnitError, ValueError, TypeError, AttributeError, AssertionError):
+            aligned = False
+        if not aligned:
+            self._style.units = str(self.data.units)
 
     @property
     def name(self):
@@ -456,14 +469,16 @@ class LogCurve(object):
         if style_template is None:
             self._style = Template()
         elif isinstance(style_template, dict):
-            self._style = Template(**style_template)
+            self._style = Template.from_dict(style_template)
         elif isinstance(style_template, Template):
-            self._style = style_template
+            self._style = deepcopy(style_template)
         else:
             raise TypeError('style must be either a dict or a Template, not {}'.format(type(style_template)))
         if 'units' in list(self._style.keys()):
             if self._style.units is not None:
                 self.units = self._style.units
+        # If the conversion failed, the style units are set back to the units of the data
+        self._align_style_units()
 
     def step(self, ignore_gaps=False):
         return self.depth.step(ignore_gaps=ignore_gaps)
@@ -583,7 +598,7 @@ class LogCurve(object):
         return LogCurve(
             new_name,
             Q_(new_y, self.units),
-            Depth(Q_(new_x, self.depth_units)),
+            Depth(Q_(new_x, self.depth_units), depth_type=self.depth_type),
             self.log_type,
             header=header,
             style=self.style
@@ -614,7 +629,7 @@ class LogCurve(object):
         # Replace the original data in the LogCurve
         replace_data(self,
                      log_data=Q_(new_y, self.units),
-                     depth=Depth(Q_(new_x, self.depth.units)),
+                     depth=Depth(Q_(new_x, self.depth.units), depth_type=self.depth_type),
                      overwrite=True,
                      info_txt='Resampled to match the given step {}'.format(str(step))
                      )
@@ -659,7 +674,7 @@ class LogCurve(object):
         return LogCurve(
             new_name,
             Q_(new_y, self.units),
-            Depth(Q_(new_x, self.depth_units)),
+            Depth(Q_(new_x, self.depth_units), depth_type=self.depth_type),
             self.log_type,
             header=header,
             style=self.style
@@ -739,7 +754,7 @@ class LogCurve(object):
         return replace_data(
             self,
             Q_(self.values[valid_indxs], self.units),
-            Depth(Q_(self.depth.values[valid_indxs], self.depth_units)),
+            Depth(Q_(self.depth.values[valid_indxs], self.depth_units), depth_type=self.depth_type),
             # self.data[valid_indxs],
             # self.depth.depth[valid_indxs],
             overwrite,
@@ -890,7 +905,7 @@ class LogCurve(object):
         return replace_data(
             self,
             Q_(out, self.units),
-            Depth(Q_(self.depth.values[mask], self.depth_units)),
+            Depth(Q_(self.depth.values[mask], self.depth_units), depth_type=self.depth_type),
             overwrite,
             info_txt,
             suffix=suffix
@@ -1285,7 +1300,7 @@ class LogCurve(object):
             plt.show()
 
     def get_dataframe(self):
-        return DataFrame({'depth': self.depth.values, 'data': self.values})
+        return DataFrame({'depth': self.depth.values, str(self.name): self.values})
 
     @property
     def cds(self):
@@ -1630,12 +1645,32 @@ def handle_depth(
         depth_units = fix_units_for_pint(depth_units)
         # Assign units to the data through pint.Quantity
         depth = Q_(depth, depth_units)
+    elif depth.dimensionless:
+        raise IOError('Units must be specified (the depth is a pint.Quantity without units)')
 
     # Convert depth to the accepted units of meter or millisecond
     if depth_type.lower() in ['md', 'tvd']:
         return depth.to('meter')
     else:
         return depth.to('millisecond')
+
+
+def _check_positive_downwards(values, depth_type: str):
+    """
+    Depth (and time) is counted positive downwards along the well path.
+    Raises an IOError if all depths are negative, and warns if they are not increasing
+    """
+    from blixt_geo_py.utils.utils import print_info
+    values = np.atleast_1d(np.asarray(values, dtype=float))
+    values = values[~np.isnan(values)]
+    if len(values) == 0:
+        return
+    if np.all(values < 0):
+        raise IOError('The {} values are all negative ({} to {}), but depth is counted positive downwards'.format(
+            depth_type, values[0], values[-1]))
+    if len(values) > 1 and np.any(np.diff(values) < 0):
+        print_info('The {} values are not increasing downwards ({} to {})'.format(
+            depth_type, values[0], values[-1]), 'warning', logger)
 
 
 def handle_coords_old(coords, coord_units: str, coord_type: str, verbose=False):

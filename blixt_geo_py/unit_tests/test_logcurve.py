@@ -262,12 +262,12 @@ class LogCurveTestCase(unittest.TestCase):
         lc.log_type = 'TEST 2'
         print(lc.log_type, lc.header.log_type)
 
-    def test_failing_log_type(self):
-        # This should raise an IOError because log type is not the same in header and initialization
+    def test_init_log_type_wins(self):
+        # The log type given in the initialization wins over the one in the header (see docs/core_design.md)
         header = {'name': 'My log', 'log_type': 'TEST'}
-        self.assertRaises(IOError, LogCurve, 'Name', data1, Depth(depth1), 'FAIL', None, None, header)
-        # Below works too. Don't understand why
-        # self.assertRaises(OSError, LogCurve, dp2, 'FAIL', None, True, None, header)
+        lc = LogCurve('Name', data1, Depth(depth1), 'WINS', None, None, header)
+        self.assertEqual('WINS', lc.log_type)
+        self.assertEqual('WINS', lc.header.log_type)
 
     def test_masks(self):
         lc1 = LogCurve(
@@ -627,3 +627,80 @@ class DomainConversionTest(unittest.TestCase):
         print('OWT: ', owt.base, owt.top, owt.min, owt.max, owt.units, len(owt), owt.log_type)
         print('TWT: ', twt.base, twt.top, twt.min, twt.max, twt.units, len(twt), twt.log_type)
 
+
+class CoreDesignTestCase(unittest.TestCase):
+    """ Tests of the design rules in docs/core_design.md """
+
+    @staticmethod
+    def twt_curve(n_samples=101):
+        return LogCurve('ai', Q_(np.linspace(5000., 9000., n_samples), 'm/s*g/cm**3'),
+                        Depth(Q_(np.linspace(1., 2., n_samples), 's'), depth_type='twt'), 'AI')
+
+    def test_time_domain_depth_is_kept(self):
+        lc = self.twt_curve()
+        self.assertEqual('twt', lc.depth_type)
+        self.assertEqual(ureg.Unit('ms'), lc.depth_units)
+        self.assertEqual('twt', lc.down_sample(2).depth_type)
+        self.assertEqual('twt', lc.take_sampling_from(lc.down_sample(4)).depth_type)
+        self.assertEqual('twt', lc.clean_data().depth_type)
+        self.assertEqual('twt', lc.smooth(Q_(50., 'ms')).depth_type)
+        self.assertEqual('twt', lc.depth.unique_depths(lc.depth).depth_type)
+        uneven = LogCurve('ai', lc.data, Depth(Q_(np.sort(np.random.uniform(1000., 2000., 101)), 'ms'),
+                                               depth_type='twt'))
+        uneven.make_evenly_spaced(Q_(4., 'ms'))
+        self.assertEqual('twt', uneven.depth_type)
+        self.assertTrue(uneven.is_evenly_spaced)
+
+    def test_depth_units_are_necessary(self):
+        self.assertRaises(IOError, Depth, np.linspace(1., 2., 10))
+        self.assertRaises(IOError, Depth, Q_(np.linspace(1., 2., 10)))
+        # Feet are converted to m, s to ms
+        self.assertAlmostEqual(304.8, Depth(Q_(np.array([1000.]), 'ft')).values[0])
+        self.assertAlmostEqual(1500., Depth(Q_(np.array([1.5]), 's'), depth_type='owt').values[0])
+
+    def test_depth_positive_downwards(self):
+        self.assertRaises(IOError, Depth, Q_(np.linspace(-200., -100., 10), 'm'))
+        with self.assertLogs('blixt_geo_py', level='WARNING'):
+            Depth(Q_(np.linspace(200., 100., 10), 'm'))
+
+    def test_log_data_must_be_a_quantity_of_same_length(self):
+        self.assertRaises(IOError, LogCurve, 'x', np.ones(n), Depth(depth3))
+        self.assertRaises(IOError, LogCurve, 'x', data1, Depth(depth3))
+        self.assertRaises(IOError, LogCurve, 'x', data3, depth3)
+
+    def test_name_and_well_precedence(self):
+        header = {'name': 'header_name', 'well': 'header_well'}
+        style = Template(name='style_name', well='style_well')
+        lc = LogCurve('init_name', data3, Depth(depth3), well='init_well', style=style, header=header)
+        self.assertEqual(('init_name', 'init_well'), (lc.name, lc.well))
+        self.assertEqual(('init_name', 'init_well'), (lc.style.name, lc.style.well))
+        # Without a name or well at init, the style is used. An empty string counts as not given
+        lc = LogCurve('', data3, Depth(depth3), style=Template(name='style_name', well='style_well'))
+        self.assertEqual(('style_name', 'style_well'), (lc.name, lc.well))
+        # ... but the header wins over the style for the well
+        lc = LogCurve(None, data3, Depth(depth3), style=Template(well='style_well'), header={'well': 'header_well'})
+        self.assertEqual('header_well', lc.well)
+
+    def test_style_is_not_shared(self):
+        style = Template(name='vp', units='km/s')
+        lc = LogCurve('vp_1', Q_(np.linspace(2000., 3000., n), 'm/s'), Depth(depth3), style=style)
+        self.assertEqual('vp', style.name)
+        self.assertAlmostEqual(2., lc.values[0])
+        self.assertEqual('vp_1_down_sampled', lc.down_sample(2).name)
+        self.assertEqual('vp_1', lc.style.name)
+        # A dict style with the old keys, e.g. 'unit', is accepted
+        lc = LogCurve('vp_2', Q_(np.linspace(2000., 3000., n), 'm/s'), Depth(depth3), style={'unit': 'km/s'})
+        self.assertAlmostEqual(2., lc.values[0])
+
+    def test_style_units_follow_the_data(self):
+        lc = LogCurve('dt', data3, Depth(depth3), style=Template(units='us/ft'))
+        lc.data = Q_(np.linspace(200., 300., n), 'us/m')
+        self.assertTrue(is_equivalent(lc.data.units, ureg.Unit(lc.style.units)))
+        # A style with units that the data can not be converted to
+        lc.style = Template(units='m/s')
+        self.assertTrue(is_equivalent(lc.data.units, ureg.Unit(lc.style.units)))
+
+    def test_dataframe_and_cds_use_the_log_name(self):
+        lc = LogCurve('gr', Q_(np.ones(n), 'gAPI'), Depth(depth3))
+        self.assertEqual(['depth', 'gr'], list(lc.get_dataframe().columns))
+        self.assertEqual({'depth', 'gr'}, set(lc.cds.data.keys()))
