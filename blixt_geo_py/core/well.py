@@ -361,9 +361,23 @@ class Well(object):
         else:
             self.logs.append(log_curve)
 
+    def remove_log(self, name: str) -> LogCurve | None:
+        """
+        Removes the log with the given name from the well
+        :return:
+            The removed LogCurve, or None (with a warning) if the well has no log of that name
+        """
+        _log = self.get_log_curve(name) if self.logs is not None else None
+        if _log is None:
+            print_info('Well {} has no log {} to remove'.format(self.name, name), 'warning', logger)
+            return None
+        self.logs = [_lc for _lc in self.logs if _lc is not _log]
+        return _log
+
     def harmonize_logs(self, down_sample: int | None = None, enforce_evenly_spaced: bool = True, step: pint.Quantity = Q_(0.1, 'm')):
         """
-        Adjusts all logs to have the same length and sample rate
+        Adjusts all logs of the well to have the same length and sample rate.
+        Well.dict(), data_source() and write_las() harmonize copies of the logs, and leave the well as it is
         :param down_sample:
             int
             If set, only every 'down_sample' data item is kept.
@@ -376,6 +390,15 @@ class Well(object):
             The step length used in the interpolation when we enforce even sampling
         :return:
             Nothing, the logs of the well are modified
+        """
+        self.logs = self._harmonized_logs(down_sample=down_sample, enforce_evenly_spaced=enforce_evenly_spaced,
+                                          step=step)
+
+    def _harmonized_logs(self, down_sample: int | None = None, enforce_evenly_spaced: bool = True,
+                         step: pint.Quantity = Q_(0.1, 'm')) -> list:
+        """
+        Returns new LogCurves, with the logs of the well resampled to the same depths. The well is not changed.
+        See harmonize_logs() for the parameters
         """
         _harmonized_logs = []
         _longest = None
@@ -395,6 +418,7 @@ class Well(object):
                 print_info('Can not harmonize logs based on a log which is unevenly spaced: {}'.format(_longest.name),
                            'error', logger, raiser='IOError')
             else:
+                _longest = _longest.copy(suffix=None)  # make_evenly_spaced() modifies the LogCurve
                 _longest.make_evenly_spaced(step)
 
         # Down sample the longest log, then the rest will be down sampled too
@@ -410,7 +434,7 @@ class Well(object):
                 continue
             _harmonized_logs.append(
                 _log.take_sampling_from(_longest, suffix=None))
-        self.logs = _harmonized_logs
+        return _harmonized_logs
 
     def templates(self):
         """
@@ -666,13 +690,9 @@ class Well(object):
             print_info(warn_txt, 'warning', logger)
             return
 
-        # Harmonize logs before writing to las, as the las format requires an equal and uniform
-        # sampling of all logs in a las file
-        # Maybe first test if it is harmonized:
-        if self.is_of_equal_length and self.is_evenly_spaced:
-            print('Well {} is already harmonized'.format(self.name))
-        else:
-            self.harmonize_logs()
+        # The las format requires an equal and uniform sampling of all logs in a las file. Harmonized copies of
+        # the logs are written, the logs of the well are not changed
+        _logs = self._harmonized_logs()
 
         out = (
             '#----------------------------------------------------------------------------\n'
@@ -689,7 +709,7 @@ class Well(object):
         out += '# Modified on: {}\n'.format(self.header['modification_date'])
         if self.header['modification_history'] is not None:
             out += '# History: {}\n'.format(self.header['modification_history'].replace('\n', '\n#   '))
-        for _log in self.logs:
+        for _log in _logs:
             if _log.header['modification_history'] is not None:
                 out += '#  Modification of log: {}: {}\n'.format(_log.name,
                                                           _log.header['modification_history'].replace('\n', '\n#   '))
@@ -703,12 +723,21 @@ class Well(object):
         )
         if 'well_info' not in list(self.header.keys()):
             print_info('Well info is lacking in {}'.format(self.name), 'error', logger, raiser='IOError')
+        ref_depth = _logs[0].depth
+        ref_step = ref_depth.step()  # Calculated once, as step() is slow
+        # The start, stop and step of the well info are those of the written depths
+        _depth_info = {'strt': ref_depth.values[0], 'stop': ref_depth.values[-1],
+                       'step': None if ref_step is None else ref_step.to(ref_depth.units).magnitude}
         for _key in list(self.header['well_info'].keys()):
+            _item = self.header['well_info'][_key]
+            _unit, _value = _item.unit, _item.value
+            if _depth_info.get(_key.lower()) is not None:
+                _unit, _value = '{:~}'.format(ref_depth.units), _depth_info[_key.lower()]
             out += '{0: <7}.{1: <9}{2: <21}:{3:}\n'.format(
                 _key.upper(),
-                self.header['well_info'][_key].unit,
-                str(self.header['well_info'][_key].value) if self.header['well_info'][_key].value is not None else '',
-                self.header['well_info'][_key].desc.upper()
+                _unit,
+                str(_value) if _value is not None else '',
+                (_item.desc or '').upper()
             )
 
         # CURVE INFO
@@ -719,12 +748,12 @@ class Well(object):
             '# MNEM.UNIT                                         : CURVE DESCRIPTION\n'
             '# ----------                                        -------------------------------\n'
         )
-        ref_depth = self.logs[0].depth
         # The logs with the same step as the reference depth, the other logs can not be written to the las file.
-        # Calculated once, as step() is slow
-        ref_step = ref_depth.step()
+        # The 'md' log is the DEPTH column
         las_logs = []
-        for _lc in self.logs:
+        for _lc in _logs:
+            if _lc.name == 'md':
+                continue
             if _lc.step() != ref_step:
                 print_info('Not using the same step, {} can not be added to .las file. Skipping'.format(_lc.name),
                            'warning', logger)
@@ -743,7 +772,7 @@ class Well(object):
                 _lc.name.upper(),
                 '{:~}'.format(_lc.units).replace(' ', ''),
                 i,
-                _lc.header.log_type + ', ' + _lc.header.note
+                ', '.join(str(_x) for _x in (_lc.header.log_type, _lc.header.note) if _x)
             )
         out += (
             '#\n'
@@ -788,15 +817,15 @@ class Well(object):
             When harmonize is True, and the logs are in MD, 'md' is the common MD (in m) of the harmonized logs
         """
         _dict = {}
-        if harmonize:
-            self.harmonize_logs(down_sample=down_sample)
-        for _log in self.logs:
+        # Harmonized copies of the logs, the logs of the well are not changed
+        _logs = self._harmonized_logs(down_sample=down_sample) if harmonize else self.logs
+        for _log in _logs:
             _dict[_log.name] = _log.data  # Keep the units!
 
         # The reference depth: after harmonizing, all logs have the same depth. Set 'md' to it, so that it also
         # covers depths outside the range of an 'md' log (and wells without one)
-        if harmonize and len(self.logs) > 0 and self.logs[0].depth.depth_type == 'md':
-            _dict['md'] = self.logs[0].depth.depth.to('m')
+        if harmonize and len(_logs) > 0 and _logs[0].depth.depth_type == 'md':
+            _dict['md'] = _logs[0].depth.depth.to('m')
 
         if cutoffs is not None:
             masks = []
@@ -956,7 +985,11 @@ class Well(object):
 
     def create_md_log(self):
         """ Adds the 'md' log from get_md_log(). An existing 'md' log is merged with it, see add_log() """
-        self.add_log(self.get_md_log())
+        _md = self.get_md_log()
+        if _md is None:
+            print_info('Well {} has no logs in MD, so no md log can be created'.format(self.name), 'warning', logger)
+            return
+        self.add_log(_md)
 
     def create_trajectory(self):
         _md = self.get_md_log()
@@ -989,7 +1022,7 @@ class Well(object):
             info_str = 'TVD_ML calculated in well {} using KB: {} and water depth {}'.format(self.name,
                                                                                              self.header.kb,
                                                                                   self.header.water_depth)
-            self.logs.append(
+            self.add_log(
                 LogCurve(
                     name='tvd_ml',
                     log_data=self.trajectory.tvd_ml(self.header.kb, self.header.water_depth),

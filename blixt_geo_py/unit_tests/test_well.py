@@ -389,3 +389,62 @@ class WellTestCase(unittest.TestCase):
         model.plot()
         show_or_close()
 
+
+class WellDesignTestCase(unittest.TestCase):
+    """ Tests of the design rules for well.py in docs/core_design.md """
+
+    @staticmethod
+    def well_a():
+        from blixt_geo_py.core.well import Well
+        w = Well()
+        w.read_las(las_fileA)
+        return w
+
+    def test_dict_does_not_change_the_well(self):
+        w = self.well_a()
+        lengths = {_lc.name: len(_lc) for _lc in w.logs}
+        n_1 = len(w.data_source(down_sample=10).data['md'])
+        n_2 = len(w.data_source(down_sample=10).data['md'])
+        self.assertEqual(n_1, n_2)
+        w.dict()
+        self.assertEqual(lengths, {_lc.name: len(_lc) for _lc in w.logs})
+        # harmonize_logs() still harmonizes the well itself
+        w.harmonize_logs()
+        self.assertTrue(w.is_of_equal_length)
+
+    def test_md_is_in_metres(self):
+        from blixt_geo_py.core.well import Well
+        from blixt_geo_py import ureg
+        w = Well()
+        w.read_las(las_file1)  # L-30.las has its depth in feet
+        self.assertEqual(ureg.Unit('m'), w.get_log_curve('md').units)
+        self.assertEqual(ureg.Unit('m'), w.get_md_log().units)
+
+    def test_remove_log(self):
+        w = self.well_a()
+        name = [_n for _n in w.get_log_names if _n != 'md'][0]
+        removed = w.remove_log(name)
+        self.assertEqual(name, removed.name)
+        self.assertNotIn(name, w.get_log_names)
+        with self.assertLogs('blixt_geo_py', level='WARNING'):
+            self.assertIsNone(w.remove_log('no_such_log'))
+
+    def test_write_las_round_trip(self):
+        import tempfile
+        from blixt_geo_py.core.well import Well
+        w = self.well_a()
+        w.get_log_curve([_n for _n in w.get_log_names if _n != 'md'][0]).header.note = None
+        lengths = {_lc.name: len(_lc) for _lc in w.logs}
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_name = os.path.join(tmp_dir, 'well_a.las')
+            w.write_las(file_name)
+            self.assertEqual(lengths, {_lc.name: len(_lc) for _lc in w.logs})  # the well is not changed
+            w2 = Well()
+            w2.read_las(file_name)
+        self.assertEqual(sorted(w.get_log_names), sorted(w2.get_log_names))  # 'md' is not written twice
+        ref = w.dict()
+        for _name in w.get_log_names:
+            np.testing.assert_allclose(ref[_name].to(w2.get_log_curve(_name).units).magnitude,
+                                       w2.get_log_curve(_name).values, rtol=1e-6, atol=1e-6)
+        self.assertAlmostEqual(ref['md'][0].magnitude, w2.header.well_info.strt.value)
+        self.assertAlmostEqual(ref['md'][-1].magnitude, w2.header.well_info.stop.value)

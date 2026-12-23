@@ -204,8 +204,10 @@ def run_fluid_substitution(
         well = wells[fsc.well.upper()]
         well_logs = results.setdefault(fsc.well.upper(), [])
 
-        # Prepare the well to be used as input for the fluid and mineral elastics calculation
-        # The dict method harmonizes the logs in this well.
+        # Prepare the well to be used as input for the fluid and mineral elastics calculation.
+        # The fluid substituted logs are copies of the logs of the well, masked with the arrays of well.dict(), so
+        # the logs of the well itself must be harmonized (well.dict() harmonizes copies only)
+        well.harmonize_logs()
         well_dict = well.dict()
 
         # Add the necessary keys needed to calculate the mineral properties
