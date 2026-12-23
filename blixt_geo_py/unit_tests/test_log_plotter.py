@@ -224,7 +224,7 @@ class TestCases(unittest.TestCase):
         apply_rules = callbacks[0]
         self.assertIs(classes_cds, apply_rules.args['classes'])
         self.assertIs(well_plot.cds, apply_rules.args['data'])
-        self.assertListEqual(['depth'], apply_rules.args['y_columns'])
+        self.assertListEqual(['md'], apply_rules.args['y_columns'])
         # The limits are converted to the units of the logs: km/s to m/s
         # (the table writes the units of the rules like pint does, e.g. 'km / s')
         conversions = {(_c[0], _c[1]): (_c[2], _c[3]) for _c in apply_rules.args['conversions']}

@@ -216,7 +216,7 @@ class TestCases(unittest.TestCase):
         self.assertIn('no MD', apply_mask.label)
 
     def test_well_data_source_with_named_log_table(self):
-        # A named LogTable gives the data source the name '<well> <LogTable name>', keeps the MD ('depth'), and
+        # A named LogTable gives the data source the name '<well> <LogTable name>', keeps the MD ('md'), and
         # the data source knows its well
         from blixt_geo_py.core.well import Well
         from blixt_geo_py.core.core import LogTable
@@ -226,7 +226,8 @@ class TestCases(unittest.TestCase):
             name='ptb5', log_table={'P velocity': 'vp_ptb5', 'S velocity': 'vs_ptb5', 'Density': 'rho_ptb5'}))
         self.assertEqual(ds.name, '{} ptb5'.format(w.name))
         self.assertEqual(ds.well_name, w.name)
-        self.assertIn('depth', ds.keys())
+        self.assertIn('md', ds.keys())
+        self.assertNotIn('depth', ds.keys())
         self.assertNotIn('vp_so08', ds.keys())
 
         xp = CrossPlotter({ds.name: ds}, x='vp_ptb5', y='rho_ptb5')

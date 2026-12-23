@@ -785,17 +785,18 @@ class Well(object):
             If True, the mask calculated by the cutoffs is applied.
         :return:
             dictionary with log name: log values as key: value pairs
+            When harmonize is True, and the logs are in MD, 'md' is the common MD (in m) of the harmonized logs
         """
         _dict = {}
         if harmonize:
             self.harmonize_logs(down_sample=down_sample)
-        _log = None
         for _log in self.logs:
             _dict[_log.name] = _log.data  # Keep the units!
 
-        # TESTING WITHOUT IT
-        # # The depth (= md) log is always needed. Comes with units
-        # _dict['depth'] = _log.depth.depth
+        # The reference depth: after harmonizing, all logs have the same depth. Set 'md' to it, so that it also
+        # covers depths outside the range of an 'md' log (and wells without one)
+        if harmonize and len(self.logs) > 0 and self.logs[0].depth.depth_type == 'md':
+            _dict['md'] = self.logs[0].depth.depth.to('m')
 
         if cutoffs is not None:
             masks = []
@@ -837,17 +838,14 @@ class Well(object):
             LogTable
             Object which contains which log types, and associated and which log(s) to use for each log type
             When this is specified, we only keep those logs that are listed in the resulting DataSource, plus the
-            MD ('depth')
+            MD ('md')
         :return:
             DataSource
             Its well_name is the name of this well, also when the LogTable name is added to its name
         """
         from blixt_geo_py.plotting.cross_plotter import DataSource
 
-        _data=self.dict(down_sample=down_sample)
-        if 'depth' not in list(_data.keys()):
-            _md = self.get_md_log()
-            _data['depth'] = _md.data
+        _data = self.dict(down_sample=down_sample)  # includes the MD, 'md'
         _templates = {}
         _name=self.name
 
@@ -861,9 +859,8 @@ class Well(object):
                     ', '.join(
                         [self.templates()[_k].units  for _k in self.templates() if self.templates()[_k].units is not None])))
             for _log in list(_data.keys()):
-                # Always keep the depth: 'md' is the MD log read from the las file, and 'depth' the MD added above,
-                # used e.g. by the working intervals mask in the CrossPlotter
-                if _log not in log_table.log_names + ['md', 'depth']:
+                # Always keep the MD, used e.g. by the LogPlotter and the working intervals mask in the CrossPlotter
+                if _log not in log_table.log_names + ['md']:
                     try:
                         _data.pop(_log)
                     except KeyError:
@@ -958,7 +955,8 @@ class Well(object):
         )
 
     def create_md_log(self):
-        self.logs.append(self.get_md_log())
+        """ Adds the 'md' log from get_md_log(). An existing 'md' log is merged with it, see add_log() """
+        self.add_log(self.get_md_log())
 
     def create_trajectory(self):
         _md = self.get_md_log()

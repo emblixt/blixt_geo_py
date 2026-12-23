@@ -110,9 +110,7 @@ def plot_one_column(well, try_these_log_types, templates, header_ax=None, plot_a
         plot_ax = p_ax['main']
 
     from blixt_geo_py.core.core import Template
-    # The harmonized logs of the well, with the md log as depth
-    if 'md' not in well.get_log_names:
-        well.create_md_log()
+    # The harmonized logs of the well, with the md as depth
     data = well.dict()
     depth = data['md'].to('m').magnitude
 

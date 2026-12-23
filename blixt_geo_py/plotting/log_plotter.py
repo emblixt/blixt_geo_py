@@ -764,7 +764,7 @@ class WellPlotter(LogPlotter):
                     'column_{}'.format(str(_i)),
                     rel_width=rel_widths[_i],
                     # lines=[well.get_log_curve(_l).get_line() for _l in _c],
-                    lines=[Line(x=_l, y='depth', cds=self.cds, style=self.data_source.templates[_l]) for _l in _c],
+                    lines=[Line(x=_l, y='md', cds=self.cds, style=self.data_source.templates[_l]) for _l in _c],
                     scale=scales[_i])
             )
         super().__init__(width=width, height=height, columns=plot_columns, tools=None)

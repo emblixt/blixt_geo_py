@@ -758,9 +758,7 @@ def collect_interval_stats(wells: list,
         if len(missing) > 0:
             print_info('Well {} lacks the logs: {}'.format(well.name, ', '.join(missing)), 'warning', logger)
 
-        # The depth is needed both for the interval rule and the depth from top
-        if 'md' not in well.get_log_names:
-            well.create_md_log()
+        # The MD, needed both for the interval rule and the depth from top, is in well.dict()
         # Wells without a TVD log can't have a burial depth, plot_logs_vs_burial_depth() reports those
         if 'tvd_ml' not in well.get_log_names and len(well.get_logs_of_type('TVD')) > 0:
             well.create_tvd_ml_log()

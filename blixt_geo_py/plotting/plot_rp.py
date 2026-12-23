@@ -170,9 +170,7 @@ def plot_rp(wells, log_table, wis, wi_name, cutoffs=None, legend_items=None,
             print_info('{} log(s) lacking in {}'.format(', '.join(missing), well.name), 'warning', logger)
             continue
 
-        # The depth is needed for the interval, and the depth plots need the TVD, or the burial depth
-        if 'md' not in well.get_log_names:
-            well.create_md_log()
+        # The depth plots need the TVD, or the burial depth. The MD (for the interval) is in well.dict()
         depth_name = None
         if plot_type.endswith('-tvd'):
             _tvd_logs = [_l.name for _l in well.get_logs_of_type('TVD') if _l.name != 'tvd_ml']

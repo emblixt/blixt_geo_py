@@ -703,19 +703,18 @@ class CrossPlotter:
     def depth_in_m(self) -> np.ndarray | None:
         """
         Returns the MD in meters of every point, in the same order as self.cds, as used by the working intervals mask.
-        The MD is taken from 'depth' (added by Well.data_source()), or else 'md', of each data source.
+        The MD is taken from 'md' of each data source (Well.data_source() always has it).
         Data without units get the units of the template, or meters.
-        Returns None if a data source has neither
+        Returns None if a data source has no 'md'
         """
         from blixt_geo_py import Q_
         _parts = []
         for _source, _n in zip(self._data_sources.values(), self._source_lengths()):
-            _key = next((_k for _k in ['depth', 'md'] if _k in _source.data), None)
-            if _key is None or len(_source.data[_key]) != _n:
+            if 'md' not in _source.data or len(_source.data['md']) != _n:
                 return None
-            _md = _source.data[_key]
+            _md = _source.data['md']
             if not isinstance(_md, pint.Quantity):
-                _template = _source.templates.get(_key)
+                _template = _source.templates.get('md')
                 _units = _template.units if _template is not None and _template.units else 'm'
                 _md = Q_(np.asarray(_md, dtype=float), _units)
             _parts.append(np.asarray(_md.to('m').magnitude, dtype=float))
@@ -1465,7 +1464,7 @@ class CrossPlotter:
                 _md = self.depth_in_m()
                 if _md is None or len(_md) != len(cds.data['mask']):
                     # Tell the user, as an error in this callback is not shown in a notebook or a Voila app
-                    print_info('CrossPlotter: the data has no MD (depth or md), so the working intervals are '
+                    print_info('CrossPlotter: the data has no MD (md), so the working intervals are '
                                'not applied', 'warning', logger)
                     apply_mask.label = 'Apply masks (no MD: working intervals ignored)'
                     _mask_wis = np.ones(len(cds.data['mask']), dtype=bool)
