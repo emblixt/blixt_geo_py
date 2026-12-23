@@ -338,7 +338,8 @@ class LogCurve(object):
 
     @property
     def name(self):
-        if self._name is not None:
+        # Only set when it differs, as setting a header item updates its modification date
+        if self._name is not None and self.header.name != self._name:
             self.header.name = self._name
         return self.header.name
 
@@ -353,7 +354,7 @@ class LogCurve(object):
 
     @property
     def well(self):
-        if self._well is not None:
+        if self._well is not None and self.header.well != self._well:
             self.header.well = self._well
         return self.header.well
 

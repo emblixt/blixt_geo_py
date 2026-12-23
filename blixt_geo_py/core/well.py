@@ -55,6 +55,59 @@ def _is_length_unit(unit: str | None) -> bool:
         return False
 
 
+_JSON_FORMAT = 'blixt_geo_py.Well'
+_JSON_VERSION = 1
+
+
+def _to_json(obj):
+    """
+    Returns obj in a form that json can write. pint Quantities become {'__quantity__': magnitude, 'units': units},
+    numpy arrays become lists, and NaN and infinite values become None (null)
+    """
+    from blixt_geo_py.core.core import Template
+    if isinstance(obj, pint.Quantity):
+        return {'__quantity__': _to_json(obj.magnitude), 'units': '{:D}'.format(obj.units)}
+    if isinstance(obj, dict):
+        return {str(_key): _to_json(_value) for _key, _value in obj.items()}
+    if isinstance(obj, Template):
+        return _to_json(vars(obj))
+    if isinstance(obj, np.ndarray):
+        obj = obj.tolist()
+    if isinstance(obj, (list, tuple)):
+        return [_to_json(_value) for _value in obj]
+    if isinstance(obj, np.generic):
+        obj = obj.item()
+    if isinstance(obj, float) and not np.isfinite(obj):
+        return None
+    if obj is None or isinstance(obj, (str, int, float, bool)):
+        return obj
+    return str(obj)
+
+
+def _from_json(obj):
+    """ The reverse of _to_json(). A list of magnitudes becomes a float array, where None is NaN """
+    if isinstance(obj, dict):
+        if '__quantity__' in obj:
+            magnitude = obj['__quantity__']
+            if isinstance(magnitude, list):
+                magnitude = np.array(magnitude, dtype=float)
+            elif magnitude is None:
+                magnitude = np.nan
+            return Q_(magnitude, obj['units'])
+        return {_key: _from_json(_value) for _key, _value in obj.items()}
+    if isinstance(obj, list):
+        return [_from_json(_value) for _value in obj]
+    return obj
+
+
+def _header_from_json(header_dict: dict):
+    """ Creates a Header, with the modification date as it was saved """
+    from blixt_geo_py.core.core import Header
+    header = Header(_from_json(header_dict))
+    dict.__setitem__(header, 'modification_date', header_dict.get('modification_date'))
+    return header
+
+
 def _merge_md_logs(old: LogCurve, new: LogCurve) -> LogCurve:
     """
     Returns the 'md' log of a well that has the two 'md' logs old and new (e.g. from two las files).
@@ -728,6 +781,71 @@ class Well(object):
 
         if template_file is not None:
             self.read_well_settings(template_file)
+
+    def to_json(self, file_name: str, overwrite: bool = False):
+        """
+        Saves the well, with its header, style, logs and trajectory, as a json file. Read it with Well.from_json().
+        The file contains
+            {'format': 'blixt_geo_py.Well', 'version': 1, 'header': {...}, 'style': {...},
+             'logs': [{'name', 'log_type', 'data', 'depth': {'values', 'units', 'depth_type'}, 'header', 'style'}],
+             'trajectory': {'md', 'tvd_kb', 'inc'} or None}
+        where the pint Quantities are {'__quantity__': magnitude(s), 'units': units}, and NaN is null.
+        The trajectory is only saved when it is set (not when it is built from the logs, see Well.trajectory)
+        """
+        import json
+        if os.path.isfile(file_name) and (not overwrite):
+            print_info('File {} already exist. Write cancelled'.format(file_name), 'warning', logger)
+            return
+        trajectory = None
+        if self._trajectory is not None and not self._trajectory_from_logs:
+            trajectory = {'md': self._trajectory.md, 'tvd_kb': self._trajectory.tvd_kb,
+                          'inc': self._trajectory.inc}
+        content = {
+            'format': _JSON_FORMAT,
+            'version': _JSON_VERSION,
+            'header': self.header,
+            'style': self.style,
+            'logs': [{'name': _lc.name,
+                      'log_type': _lc.log_type,
+                      'data': _lc.data,
+                      'depth': {'values': _lc.depth.values, 'units': '{:D}'.format(_lc.depth_units),
+                                'depth_type': _lc.depth_type},
+                      'header': _lc.header,
+                      'style': _lc.style} for _lc in (self.logs or [])],
+            'trajectory': trajectory
+        }
+        with open(file_name, 'w', encoding='utf8') as f:
+            json.dump(_to_json(content), f, allow_nan=False)
+
+    @classmethod
+    def from_json(cls, file_name: str) -> 'Well':
+        """ Reads a well saved with Well.to_json() """
+        import json
+        from blixt_geo_py.core.core import Template
+        with open(file_name, 'r', encoding='utf8') as f:
+            content = json.load(f)
+        if content.get('format') != _JSON_FORMAT:
+            raise IOError('{} is not a json file of a blixt_geo_py Well'.format(file_name))
+        if content.get('version', 0) > _JSON_VERSION:
+            raise IOError('{} is of version {}, this version of blixt_geo_py reads version {} and lower'.format(
+                file_name, content['version'], _JSON_VERSION))
+        logs = []
+        for _log in content['logs']:
+            _depth = _log['depth']
+            _lc = LogCurve(_log['name'], _from_json(_log['data']),
+                           Depth(np.array(_depth['values'], dtype=float), _depth['units'], _depth['depth_type']),
+                           _log['log_type'], style=Template.from_dict(_from_json(_log['style'])),
+                           header=_header_from_json(_log['header']))
+            dict.__setitem__(_lc.header, 'modification_date', _log['header'].get('modification_date'))
+            logs.append(_lc)
+        well = cls(header=_header_from_json(content['header']), logs=logs or None,
+                   style=Template.from_dict(_from_json(content['style'])))
+        if content.get('trajectory') is not None:
+            _traj = _from_json(content['trajectory'])
+            trajectory = WellTrajectory(_traj['md'])
+            trajectory._tvd_kb, trajectory._inc = _traj['tvd_kb'], _traj['inc']
+            well.trajectory = trajectory
+        return well
 
     def write_las(self, file_name, overwrite=False):
         # from blixt_geo_py.utils.utils import print_info

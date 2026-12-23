@@ -53,6 +53,8 @@ The individual LogCurves does not need to have the same sampling nor length
 A well can only have one trajectory (WellTrajectory)
 
 It should be possible to save a Well object as a las or json file.
+(Well.write_las() and Well.to_json() / Well.from_json(). The json file holds the header, style, logs and a set
+trajectory; pint Quantities are stored as {'__quantity__': magnitude, 'units': units}, and NaN as null)
 It should be possible to add and remove logs from a Well object
 It should be possible to do fluid replacement etc. on logs
 

@@ -502,3 +502,35 @@ class WellDesignTestCase(unittest.TestCase):
         md = Q_(np.arange(500., 1500., 1.), 'm')
         w.add_log(LogCurve('md', md, Depth(md), 'MD'))  # merged with the first 'md' log
         self.assertEqual(1499., w.trajectory.md[-1].magnitude)
+
+    def test_json_round_trip(self):
+        import tempfile
+        from blixt_geo_py.core.well import Well, WellTrajectory
+        from blixt_geo_py.core.log_curve import LogCurve, Depth
+        w = Well()
+        w.read_las(las_fileA, template_file=project_table)
+        w.add_log(LogCurve('ai_twt', Q_(np.array([1., np.nan, 3.]), 'm/s*g/cm**3'),
+                           Depth(Q_(np.array([1000., 1004., 1008.]), 'ms'), depth_type='twt'), 'AI'))
+        w.trajectory = WellTrajectory(Q_(np.arange(300., 2600., 1.), 'm'), tvd_kb=w.get_log_curve('md'))
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_name = os.path.join(tmp_dir, 'well_a.json')
+            w.to_json(file_name)
+            w2 = Well.from_json(file_name)
+        self.assertEqual(w.name, w2.name)
+        self.assertEqual(list(w.header.keys()), list(w2.header.keys()))
+        self.assertEqual(w.header.kb, w2.header.kb)
+        self.assertEqual(w.header.well_info.strt.value, w2.header.well_info.strt.value)
+        self.assertEqual(w.header.modification_date, w2.header.modification_date)
+        self.assertEqual(w.style.fill_color, w2.style.fill_color)
+        self.assertEqual(w.get_log_names, w2.get_log_names)
+        for _lc in w.logs:
+            _lc2 = w2.get_log_curve(_lc.name)
+            self.assertEqual((_lc.log_type, _lc.units, _lc.depth_type, _lc.depth_units),
+                             (_lc2.log_type, _lc2.units, _lc2.depth_type, _lc2.depth_units))
+            np.testing.assert_array_equal(_lc.values, _lc2.values)  # also the NaNs
+            np.testing.assert_array_equal(_lc.depth.values, _lc2.depth.values)
+            self.assertEqual(vars(_lc.style), vars(_lc2.style))
+            self.assertEqual(dict(_lc.header), dict(_lc2.header))
+        np.testing.assert_array_equal(w.trajectory.md.magnitude, w2.trajectory.md.magnitude)
+        np.testing.assert_allclose(w.trajectory.tvd_kb.magnitude, w2.trajectory.tvd_kb.magnitude)
+        self.assertIsNone(w2.trajectory.inc)
