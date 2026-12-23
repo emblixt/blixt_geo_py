@@ -19,6 +19,7 @@ Use inspiration from RokDoc how to classify the different logs
 
 import logging
 import os
+from copy import deepcopy
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -38,6 +39,10 @@ from blixt_geo_py import ureg, Q_
 # global variables
 supported_version = {2.0, 3.0}
 logger = logging.getLogger(__name__)
+
+# The log types a trajectory built from the logs of a well is made from, besides the 'md' log
+_TRAJECTORY_LOG_TYPES = ('MD', 'TVD', 'Inclination', 'INC')
+
 
 def _is_length_unit(unit: str | None) -> bool:
     """ True if unit (as given in a las file, e.g. 'M' or 'F') is a length unit, like m or ft """
@@ -151,22 +156,29 @@ class WellTrajectory:
         if input_log is None:
             return None
 
-        # Check what depth domain the input log data is given in
-        if check_depth_type(input_log, 'md'):  # Input log must be given as a function of MD
-            if not input_log.units == ureg(units):
-                input_log.units = units
-            new_x = self._md.magnitude
-            old_x = input_log.depth.values
-            old_y = input_log.values
-            new_y = _interpolate(old_x, old_y, new_x, fill_value=fill_value)
+        # The input log must be given as a function of MD
+        if input_log.depth_type != 'md':
+            print_info('{} is given in {}, not in MD, and can not be added to the well trajectory'.format(
+                input_log.name, input_log.depth_type), 'warning', logger)
+            return None
+        # Convert copies of the data, the input log is not changed
+        try:
+            old_y = input_log.data.to(units).magnitude
+        except pint.DimensionalityError:
+            print_info('{} is given in {}, which can not be converted to {}. It is not added to the well '
+                       'trajectory'.format(input_log.name, input_log.units, units), 'warning', logger)
+            return None
+        new_x = self._md.to('m').magnitude
+        old_x = input_log.depth.depth.to('m').magnitude
+        new_y = _interpolate(old_x, old_y, new_x, fill_value=fill_value)
 
-            if self.verbose:
-                fig, ax = plt.subplots()
-                ax.plot(old_x, old_y, 'k--')
-                ax.plot(new_x, new_y, 'r')
-                plt.show()
+        if self.verbose:
+            fig, ax = plt.subplots()
+            ax.plot(old_x, old_y, 'k--')
+            ax.plot(new_x, new_y, 'r')
+            plt.show()
 
-            return Q_(new_y, units)
+        return Q_(new_y, units)
 
     @property
     def md(self):
@@ -248,10 +260,30 @@ class Well(object):
         self._style = style
 
         self._trajectory = None
+        # True when the trajectory is built from the logs of the well (see create_trajectory()), so that it is
+        # rebuilt when those logs change
+        self._trajectory_from_logs = False
 
     @property
-    def trajectory(self):
+    def trajectory(self) -> WellTrajectory | None:
+        """
+        The one trajectory of the well. The MD of the trajectory is the reference depth of the well, see dict().
+        A well without a trajectory gets one built from its MD (the 'md' log), its TVD and inclination logs.
+        None when the well has no logs in MD
+        """
+        if self._trajectory is None and self.logs:
+            self._build_trajectory(warn=False)
         return self._trajectory
+
+    @trajectory.setter
+    def trajectory(self, value: WellTrajectory | None):
+        if value is not None and not isinstance(value, WellTrajectory):
+            raise TypeError('The trajectory must be a WellTrajectory, not {}'.format(type(value)))
+        if value is not None and self._trajectory is not None and not self._trajectory_from_logs:
+            print_info('The trajectory of well {} is replaced. A well has only one trajectory'.format(self.name),
+                       'warning', logger)
+        self._trajectory = value
+        self._trajectory_from_logs = False
 
     @property
     def name(self):
@@ -342,6 +374,7 @@ class Well(object):
         :return:
         """
         log_name_list = self.get_log_names
+        self._logs_changed(log_curve)
         if self.logs is None:
             self.logs = [log_curve]
         elif log_curve.name in log_name_list:
@@ -372,7 +405,15 @@ class Well(object):
             print_info('Well {} has no log {} to remove'.format(self.name, name), 'warning', logger)
             return None
         self.logs = [_lc for _lc in self.logs if _lc is not _log]
+        self._logs_changed(_log)
         return _log
+
+    def _logs_changed(self, log_curve: LogCurve):
+        """ A trajectory built from the logs is rebuilt (when needed) if one of the logs it is built from changes """
+        if self._trajectory_from_logs and (
+                log_curve.name == 'md' or (log_curve.log_type in _TRAJECTORY_LOG_TYPES and log_curve.name != 'tvd_ml')):
+            self._trajectory = None
+            self._trajectory_from_logs = False
 
     def harmonize_logs(self, down_sample: int | None = None, enforce_evenly_spaced: bool = True, step: pint.Quantity = Q_(0.1, 'm')):
         """
@@ -400,40 +441,46 @@ class Well(object):
         Returns new LogCurves, with the logs of the well resampled to the same depths. The well is not changed.
         See harmonize_logs() for the parameters
         """
-        _harmonized_logs = []
-        _longest = None
-        _longest_length = Q_(0, 'm')
+        from blixt_geo_py.core.log_curve import _interpolate
+        # The reference depth is the MD of the well trajectory (see docs/core_design.md)
+        trajectory = self.trajectory
+        if trajectory is not None:
+            ref_depth = Depth(trajectory.md, depth_type='md')
+            ref_name = 'the well trajectory'
+        else:
+            # A well without logs in MD: use the depth of the log with the largest range
+            _longest = max(self.logs, key=lambda _lc: (_lc.base - _lc.top).magnitude)
+            ref_depth, ref_name = _longest.depth, _longest.name
 
-        # Find the longest log
-        for _log in self.logs:
-
-            delta =_log.base - _log.top
-
-            if delta > _longest_length:
-                _longest = _log
-                _longest_length = delta
-
-        if not _longest.is_evenly_spaced:
+        if not ref_depth.is_evenly_spaced:
             if not enforce_evenly_spaced:
-                print_info('Can not harmonize logs based on a log which is unevenly spaced: {}'.format(_longest.name),
+                print_info('Can not harmonize logs based on {}, which is unevenly spaced'.format(ref_name),
                            'error', logger, raiser='IOError')
-            else:
-                _longest = _longest.copy(suffix=None)  # make_evenly_spaced() modifies the LogCurve
-                _longest.make_evenly_spaced(step)
+            ref_depth = Depth(Q_(np.arange(ref_depth.values[0], ref_depth.values[-1],
+                                           step.to(ref_depth.units).magnitude), ref_depth.units),
+                              depth_type=ref_depth.depth_type)
 
-        # Down sample the longest log, then the rest will be down sampled too
+        # Down sample the reference depth, then all logs will be down sampled too
         if down_sample is not None:
-            _temp = _longest.down_sample(step=down_sample, suffix=None)
-            _longest = _temp
+            ref_depth = Depth(ref_depth.depth[::down_sample], depth_type=ref_depth.depth_type)
 
-
+        _harmonized_logs = []
         for _log in self.logs:
-            if _log.name == _longest.name:
-                # _harmonized_logs.append(_log)
-                _harmonized_logs.append(_longest)
+            if _log.depth_type == ref_depth.depth_type:
+                _source = _log
+            elif _log.depth_type == 'tvd' and ref_depth.depth_type == 'md' and trajectory.tvd_kb is not None:
+                # Convert the TVD of the log to MD, through the TVD of the trajectory
+                _md = _interpolate(trajectory.tvd_kb.to('m').magnitude, trajectory.md.to('m').magnitude,
+                                   _log.depth.depth.to('m').magnitude)
+                _ok = np.isfinite(_md)
+                _source = LogCurve(_log.name, _log.data[_ok], Depth(Q_(_md[_ok], 'm'), depth_type='md'),
+                                   _log.log_type, _log.well, style=_log.style, header=deepcopy(_log.header))
+            else:
+                print_info('{}: {} is given in {}, and can not be harmonized with the {} of {}. Left out'.format(
+                    self.name, _log.name, _log.depth_type, ref_depth.depth_type, ref_name), 'warning', logger)
                 continue
-            _harmonized_logs.append(
-                _log.take_sampling_from(_longest, suffix=None))
+            _harmonized_logs.append(_source.resample_to(ref_depth, suffix=None,
+                                                        info_txt='Resampled to match {}'.format(ref_name)))
         return _harmonized_logs
 
     def templates(self):
@@ -991,28 +1038,38 @@ class Well(object):
             return
         self.add_log(_md)
 
-    def create_trajectory(self):
+    def create_trajectory(self) -> WellTrajectory | None:
+        """
+        Creates the trajectory of the well from its MD (see get_md_log()), the first TVD (relative to KB) log, and
+        the first inclination log. It replaces the trajectory of the well, and is rebuilt when those logs change.
+        :return:
+            The WellTrajectory, or None (with a warning) when the well has no logs in MD
+        """
+        return self._build_trajectory(warn=True)
+
+    def _build_trajectory(self, warn: bool) -> WellTrajectory | None:
         _md = self.get_md_log()
-        _tvd_logs = self.get_logs_of_type('TVD')
-        if len(_tvd_logs) == 0:
-            _tvd_log = None
-        else:
-            _tvd_log = _tvd_logs[0]
-        _inc_logs = self.get_logs_of_type('Inclination')
-        if len(_inc_logs) == 0:
-            _inc_log = None
-        else:
-            _inc_log = _inc_logs[0]
+        if _md is None:
+            if warn:
+                print_info('Well {} has no logs in MD, so no well trajectory can be created'.format(self.name),
+                           'warning', logger)
+            return None
+        # tvd_ml is the burial depth, not the TVD relative to KB
+        _tvd_logs = [_lc for _lc in self.get_logs_of_type('TVD') if _lc.name != 'tvd_ml']
+        _inc_logs = self.get_logs_of_type('Inclination') + self.get_logs_of_type('INC')
         self._trajectory = WellTrajectory(
             _md.data,
-            tvd_kb=_tvd_log,
-            inc=_inc_log
+            tvd_kb=_tvd_logs[0] if len(_tvd_logs) > 0 else None,
+            inc=_inc_logs[0] if len(_inc_logs) > 0 else None
         )
+        self._trajectory_from_logs = True
+        return self._trajectory
 
     def create_tvd_ml_log(self):
-        if self._trajectory is None:
-            self.create_trajectory()
-        if not 'water_depth' in list(self.header.keys()):
+        if self.trajectory is None:
+            print_info('Well {} has no logs in MD. Can not calculate TVD_ML (Burial depth)'.format(self.name),
+                       'warning', logger)
+        elif not 'water_depth' in list(self.header.keys()):
             print_info('No water depth provided. Can not calculate TVD_ML (Burial depth)', 'warning', logger)
         elif not 'kb' in list(self.header.keys()):
             print_info('No Kelly Bushing provided. Can not calculate TVD_ML (Burial depth)', 'warning', logger)

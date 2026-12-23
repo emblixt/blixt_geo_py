@@ -650,14 +650,31 @@ class LogCurve(object):
         :return
             LogCurve object
         """
-        if self.depth_type != log_curve.depth_type:
-            raise ValueError('The two depth formats (depth_type) are not the same: {} != {}'.format(
-                self.depth_type, log_curve.depth_type))
+        return self.resample_to(log_curve.depth, suffix=suffix,
+                                info_txt='Resampled to match {}'.format(log_curve.name))
 
-        # Do the interpolation
+    def resample_to(self, depth: Depth, suffix: str | None = 'resampled', info_txt: str | None = None):
+        """
+        Interpolates the data to the given depths, and returns a new LogCurve with these depths
+
+        :param depth:
+            Depth object, of the same depth type as this LogCurve
+        :param suffix:
+            str
+        :param info_txt:
+            str
+            Added to the modification history of the new LogCurve
+        :return
+            LogCurve object
+        """
+        if self.depth_type != depth.depth_type:
+            raise ValueError('The two depth formats (depth_type) are not the same: {} != {}'.format(
+                self.depth_type, depth.depth_type))
+
+        # Do the interpolation, in the depth units of this LogCurve
         old_x = self.depth.values
         old_y = self.values
-        new_x = log_curve.depth.values
+        new_x = depth.depth.to(self.depth_units).magnitude
         if self.log_type in ['TVD', 'One-way time', 'Two-way time']:
             new_y = _interpolate(old_x, old_y, new_x, fill_value='extrapolate')
         else:
@@ -665,7 +682,7 @@ class LogCurve(object):
 
         header = deepcopy(self.header)
         header.modification_date = datetime.now().isoformat()
-        header.modification_history += '\nResampled to match {}'.format(log_curve.name)
+        header.modification_history += '\n{}'.format(info_txt or 'Resampled')
 
         if suffix is not None:
             new_name = self.name + '_' + suffix

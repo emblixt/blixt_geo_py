@@ -448,3 +448,57 @@ class WellDesignTestCase(unittest.TestCase):
                                        w2.get_log_curve(_name).values, rtol=1e-6, atol=1e-6)
         self.assertAlmostEqual(ref['md'][0].magnitude, w2.header.well_info.strt.value)
         self.assertAlmostEqual(ref['md'][-1].magnitude, w2.header.well_info.stop.value)
+
+    @staticmethod
+    def deviated_well():
+        """ A well with MD 0 - 1000 m, TVD = 0.9 * MD (in feet), inclination, and a log in TVD and one in TWT """
+        from blixt_geo_py.core.well import Well
+        from blixt_geo_py.core.log_curve import LogCurve, Depth
+        md = Q_(np.arange(0., 1000., 1.), 'm')
+        w = Well(header={'name': 'DEVIATED'})
+        w.add_log(LogCurve('md', md, Depth(md), 'MD'))
+        w.add_log(LogCurve('tvd', (0.9 * md).to('ft'), Depth(md), 'TVD'))
+        w.add_log(LogCurve('inc', Q_(np.full(len(md), 25.84), 'degree'), Depth(md), 'INC'))
+        w.add_log(LogCurve('gr_tvd', Q_(np.arange(100., 900., 10.), 'gAPI'),
+                           Depth(Q_(np.arange(100., 900., 10.), 'm'), depth_type='tvd'), 'Gamma ray'))
+        w.add_log(LogCurve('ai_twt', Q_(np.ones(50), 'm/s*g/cm**3'),
+                           Depth(Q_(np.linspace(500., 1000., 50), 'ms'), depth_type='twt'), 'AI'))
+        return w
+
+    def test_trajectory_from_the_md_log(self):
+        w = self.deviated_well()
+        self.assertIsNotNone(w.trajectory)
+        np.testing.assert_allclose(np.arange(0., 1000., 1.), w.trajectory.md.magnitude)
+        self.assertAlmostEqual(0.9 * 500., w.trajectory.tvd_kb.to('m').magnitude[500])
+        self.assertAlmostEqual(25.84, w.trajectory.inc.magnitude[10])
+        # The input log is not changed
+        self.assertEqual('ft', '{:~}'.format(w.get_log_curve('tvd').units))
+        # The reference depth of dict() is the MD of the trajectory
+        np.testing.assert_allclose(w.trajectory.md.magnitude, w.dict()['md'].magnitude)
+
+    def test_logs_in_tvd_and_twt(self):
+        w = self.deviated_well()
+        with self.assertLogs('blixt_geo_py', level='WARNING') as logs:
+            data = w.dict()
+        self.assertIn('ai_twt', ' '.join(logs.output))  # left out, there is no time-depth relation
+        self.assertNotIn('ai_twt', data)
+        # The log in TVD is converted to MD: gr = TVD at 450 m MD (405 m TVD)
+        self.assertAlmostEqual(405., data['gr_tvd'][450].magnitude, places=4)
+
+    def test_set_trajectory(self):
+        from blixt_geo_py.core.well import WellTrajectory
+        w = self.deviated_well()
+        w.trajectory = WellTrajectory(Q_(np.arange(200., 600., 2.), 'm'))
+        md = w.dict()['md'].magnitude
+        self.assertEqual((200., 598.), (md[0], md[-1]))
+        with self.assertLogs('blixt_geo_py', level='WARNING'):
+            w.trajectory = WellTrajectory(Q_(np.arange(0., 900., 1.), 'm'))
+        self.assertRaises(TypeError, setattr, w, 'trajectory', Q_(np.arange(0., 900., 1.), 'm'))
+
+    def test_trajectory_follows_the_md_log(self):
+        from blixt_geo_py.core.log_curve import LogCurve, Depth
+        w = self.deviated_well()
+        self.assertEqual(999., w.trajectory.md[-1].magnitude)
+        md = Q_(np.arange(500., 1500., 1.), 'm')
+        w.add_log(LogCurve('md', md, Depth(md), 'MD'))  # merged with the first 'md' log
+        self.assertEqual(1499., w.trajectory.md[-1].magnitude)

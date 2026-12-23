@@ -72,3 +72,7 @@ This also means that a LogCurve object can contain other data than typical log d
 
 As soon as a well is converted to a DataSource or CDS, the LogCurve objects needs to be harmonized, and the reference
 depth should be the md of the WellTrajectory
+
+A well without a trajectory gets one built from its 'md' log (and its TVD and inclination logs, when present).
+Logs in TVD are converted to MD through the TVD of the trajectory; logs in TWT or OWT are left out, with a warning.
+Well.dict(), Well.data_source() and Well.write_las() harmonize copies of the logs, the Well itself is not changed.
