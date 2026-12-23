@@ -2088,23 +2088,18 @@ class WorkingIntervalsTable:
         :return:
         """
         _intervals = self.active_intervals_dict(cds)
-        _mask = np.zeros(len(md), dtype=bool)  # initial mask with all False
-        any_active_wis = False
-        if wells is None:
-            for i, _md in enumerate(md.to('m')):
-                for j, _active in enumerate(_intervals['active']):
-                    if _active:
-                        if (_md.magnitude >= _intervals['top'][j]) and (_md.magnitude < _intervals['base'][j]):
-                           _mask[i] = True
-                           any_active_wis = True
-        else:
-            for i, _md in enumerate(md.to('m')):
-                for j, _active in enumerate(_intervals['active']):
-                    if _active and (_intervals['well'][j] == wells[i]):
-                        # print('XXX', _active, _intervals['well'][j], wells[i])
-                        if (_md.magnitude >= _intervals['top'][j]) and (_md.magnitude < _intervals['base'][j]):
-                            _mask[i] = True
-                            any_active_wis = True
+        _md = np.asarray(md.to('m').magnitude, dtype=float)
+        _mask = np.zeros(len(_md), dtype=bool)  # initial mask with all False
+        _wells = None if wells is None else np.asarray(wells, dtype=object)
+        for _well, _top, _base, _active in zip(
+                _intervals['well'], _intervals['top'], _intervals['base'], _intervals['active']):
+            if not _active:
+                continue
+            _in_interval = (_md >= _top) & (_md < _base)
+            if _wells is not None:
+                _in_interval &= _wells == _well
+            _mask |= _in_interval
+        any_active_wis = bool(_mask.any())
 
         if not any_active_wis:  # No masking was done, need to set all to True
             _mask = np.ones(len(md), dtype=bool)

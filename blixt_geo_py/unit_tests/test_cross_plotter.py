@@ -171,6 +171,69 @@ class TestCases(unittest.TestCase):
         self.assertIn('order', [_c.field for _c in style.table_columns()])
         self.assertEqual(list(style.cds.data['order']), [0, 1])
 
+    @staticmethod
+    def _apply_masks(apply_mask):
+        """Runs the Python callback of the 'Apply masks' button, as a click does"""
+        for _callback in apply_mask._event_callbacks['button_click']:
+            _callback()
+
+    def test_working_intervals_mask_with_named_sources(self):
+        # The data source names are '<well> <LogTable name>', as from Well.data_source() with a named LogTable, and
+        # the working intervals know the wells by their well name
+        ds1, ds2, wis, cutoffs = make_data_sources(size_1=10, size_2=12)
+        ds1.name, ds1.well_name = 'one virg', 'one'
+        ds2.name, ds2.well_name = 'two virg', 'two'
+        xp = CrossPlotter({_s.name: _s for _s in [ds1, ds2]}, working_intervals=wis)
+        cds = xp.cds
+        _, _, _, _, _, apply_mask, *_ = xp.draw(cds)
+
+        # wi_1 only: 1350 - 1450 m in 'one', 1500 - 1900 m in 'two'
+        wis_cds = xp.interval_table.cds
+        wis_cds.data['use'] = [_n == 'wi_1' for _n in wis_cds.data['name']]
+        self._apply_masks(apply_mask)
+
+        md1 = ds1.data['md'].to('m').magnitude
+        md2 = ds2.data['md'].to('m').magnitude
+        expected = np.concatenate([(md1 >= 1350) & (md1 < 1450), (md2 >= 1500) & (md2 < 1900)])
+        self.assertTrue(expected.any() and not expected.all())
+        np.testing.assert_array_equal(np.asarray(cds.data['mask'], dtype=bool), expected)
+        self.assertEqual(xp.point_well_names(), ['one'] * 10 + ['two'] * 12)
+
+    def test_working_intervals_mask_without_md(self):
+        # Without MD the working intervals can't be applied: the mask is kept, and the button says why
+        from blixt_geo_py import Q_
+        ds = [DataSource(name=_n, data={'a': Q_(np.arange(5.), 'm/s'), 'b': Q_(np.arange(5.), 'm')})
+              for _n in ['one', 'two']]
+        _, _, wis, _ = make_data_sources(size_1=5, size_2=5)
+        xp = CrossPlotter({_s.name: _s for _s in ds}, working_intervals=wis)
+        self.assertIsNone(xp.depth_in_m())
+        cds = xp.cds
+        _, _, _, _, _, apply_mask, *_ = xp.draw(cds)
+        wis_cds = xp.interval_table.cds
+        wis_cds.data['use'] = [True] * len(wis_cds.data['name'])
+        self._apply_masks(apply_mask)
+        self.assertTrue(all(cds.data['mask']))
+        self.assertIn('no MD', apply_mask.label)
+
+    def test_well_data_source_with_named_log_table(self):
+        # A named LogTable gives the data source the name '<well> <LogTable name>', keeps the MD ('depth'), and
+        # the data source knows its well
+        from blixt_geo_py.core.well import Well
+        from blixt_geo_py.core.core import LogTable
+        w = Well()
+        w.read_las(os.path.join(project_dir, "blixt_geo_py\\test_data\\Well A.las"))
+        ds = w.data_source(log_table=LogTable(
+            name='ptb5', log_table={'P velocity': 'vp_ptb5', 'S velocity': 'vs_ptb5', 'Density': 'rho_ptb5'}))
+        self.assertEqual(ds.name, '{} ptb5'.format(w.name))
+        self.assertEqual(ds.well_name, w.name)
+        self.assertIn('depth', ds.keys())
+        self.assertNotIn('vp_so08', ds.keys())
+
+        xp = CrossPlotter({ds.name: ds}, x='vp_ptb5', y='rho_ptb5')
+        md = xp.depth_in_m()
+        self.assertEqual(len(md), len(xp.cds.data['mask']))
+        np.testing.assert_allclose(md, w.get_md_log().data.to('m').magnitude)
+
     def test_size_menu_starts_empty(self):
         ds1, ds2, wis, cutoffs = make_data_sources(size_1=10, size_2=12)
         xp = CrossPlotter({_s.name: _s for _s in [ds1, ds2]})

@@ -162,13 +162,18 @@ class DataSource:
                  name: str | None = None,
                  data: dict | None = None,
                  templates: dict | None = None,
-                 mask: np.ndarray | None = None
+                 mask: np.ndarray | None = None,
+                 well_name: str | None = None
                  ):
         """
         Container for data related to one well
         :param name:
             str
             Name of data set (e.g. well name)
+        :param well_name:
+            str
+            Name of the well the data comes from, used to match the working intervals of the well.
+            Default is the name. Well.data_source() sets it, as its name can be '<well name> <LogTable name>'
         :param data:
             dict
             Dictionary of data, with variable names as keys.
@@ -188,6 +193,7 @@ class DataSource:
             False means the data is masked out
         """
         self._name = name
+        self._well_name = well_name
         if templates is None:
             templates = {}
         if data is not None:
@@ -235,6 +241,14 @@ class DataSource:
     @name.setter
     def name(self, new_name):
         self._name = new_name
+
+    @property
+    def well_name(self):
+        return self._name if self._well_name is None else self._well_name
+
+    @well_name.setter
+    def well_name(self, new_name):
+        self._well_name = new_name
 
     @property
     def data(self):
@@ -680,6 +694,46 @@ class CrossPlotter:
 
         _dict = add_x_y_to_cds(_dict, self.x, self.y)
         return ColumnDataSource(_dict)
+
+    def _source_lengths(self) -> list:
+        """The number of points of each data source, in the order they are merged in self.cds"""
+        _var = self.common_variables[0]
+        return [len(_source.data[_var]) for _source in self._data_sources.values()]
+
+    def depth_in_m(self) -> np.ndarray | None:
+        """
+        Returns the MD in meters of every point, in the same order as self.cds, as used by the working intervals mask.
+        The MD is taken from 'depth' (added by Well.data_source()), or else 'md', of each data source.
+        Data without units get the units of the template, or meters.
+        Returns None if a data source has neither
+        """
+        from blixt_geo_py import Q_
+        _parts = []
+        for _source, _n in zip(self._data_sources.values(), self._source_lengths()):
+            _key = next((_k for _k in ['depth', 'md'] if _k in _source.data), None)
+            if _key is None or len(_source.data[_key]) != _n:
+                return None
+            _md = _source.data[_key]
+            if not isinstance(_md, pint.Quantity):
+                _template = _source.templates.get(_key)
+                _units = _template.units if _template is not None and _template.units else 'm'
+                _md = Q_(np.asarray(_md, dtype=float), _units)
+            _parts.append(np.asarray(_md.to('m').magnitude, dtype=float))
+        return np.concatenate(_parts) if _parts else np.array([])
+
+    def point_well_names(self) -> list:
+        """
+        Returns the well name of every point, in the same order as self.cds, as used by the working intervals mask.
+        It is the well_name of the data source, written as in the working intervals (case is ignored)
+        """
+        _wi_wells = {}
+        if self.working_intervals is not None:
+            _wi_wells = {str(_w).strip().upper(): _w for _w in self.working_intervals.well_names()}
+        _names = []
+        for _source, _n in zip(self._data_sources.values(), self._source_lengths()):
+            _name = str(_source.well_name)
+            _names += [_wi_wells.get(_name.strip().upper(), _name)] * _n
+        return _names
 
     # def x_y_source(self,
     #                source_dict: dict,
@@ -1408,12 +1462,17 @@ class CrossPlotter:
                 _mask_ct = np.ones(len(cds.data['mask']), dtype=bool)
 
             if self.interval_table is not None and wis_cds is not None:
-               _mask_wis = self.interval_table.create_mask(
-                   wis_cds,
-                   Q_(cds.data['md'], 'm'),
-                   list(cds.data['source_name']),
-                   verbose=True)
-               self.active_intervals = self.interval_table.active_intervals(wis_cds)
+                _md = self.depth_in_m()
+                if _md is None or len(_md) != len(cds.data['mask']):
+                    # Tell the user, as an error in this callback is not shown in a notebook or a Voila app
+                    print_info('CrossPlotter: the data has no MD (depth or md), so the working intervals are '
+                               'not applied', 'warning', logger)
+                    apply_mask.label = 'Apply masks (no MD: working intervals ignored)'
+                    _mask_wis = np.ones(len(cds.data['mask']), dtype=bool)
+                else:
+                    _mask_wis = self.interval_table.create_mask(
+                        wis_cds, Q_(_md, 'm'), self.point_well_names(), verbose=True)
+                self.active_intervals = self.interval_table.active_intervals(wis_cds)
             else:
                 _mask_wis = np.ones(len(cds.data['mask']), dtype=bool)
 

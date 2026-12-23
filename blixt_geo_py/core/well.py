@@ -690,9 +690,11 @@ class Well(object):
         :param log_table:
             LogTable
             Object which contains which log types, and associated and which log(s) to use for each log type
-            When this is specified, we only keep those logs that are listed in the resulting DataSource
+            When this is specified, we only keep those logs that are listed in the resulting DataSource, plus the
+            MD ('depth')
         :return:
             DataSource
+            Its well_name is the name of this well, also when the LogTable name is added to its name
         """
         from blixt_geo_py.plotting.cross_plotter import DataSource
 
@@ -713,14 +715,14 @@ class Well(object):
                     ', '.join(
                         [self.templates()[_k].units  for _k in self.templates() if self.templates()[_k].units is not None])))
             for _log in list(_data.keys()):
-                # We must always keep the depth log (md), but the solution below is not robust.
-                # The depth log can be named differently
-                if _log not in log_table.log_names + ['dept']:
+                # Always keep the depth: 'depth' is the MD added above, used e.g. by the working intervals mask in
+                # the CrossPlotter. 'dept' is kept as before
+                if _log not in log_table.log_names + ['dept', 'depth']:
                     try:
                         _data.pop(_log)
                     except KeyError:
                         continue
-                else:
+                elif _log in self.templates():
                     _templates[_log] = self.templates()[_log]
             if log_table.name is not None:
                 _name += ' {}'.format(log_table.name)
@@ -738,7 +740,8 @@ class Well(object):
         return DataSource(
             name=_name,
             data=_data,
-            templates=_templates
+            templates=_templates,
+            well_name=self.name
         )
 
     def calc_press_ref(self, rho_sea: pint.Quantity):
