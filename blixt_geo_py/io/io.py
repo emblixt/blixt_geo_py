@@ -653,7 +653,7 @@ def project_wells_new(filename, working_dir, sheet_name=None, do_rename=False, s
     if 'translate log names' in [xx.lower() for xx in list(table.keys())]:
         error_txt = \
             "Project table contain specific column for log name translation (Translate log name)." + \
-            'Old version of project_wells must be used'
+            ' This old format is no longer supported. Write the renaming as OLD->new in the log type columns'
         print_info(error_txt, 'error', logger)
         raise IOError(error_txt)
     for i, ans in enumerate(table['Given well name']):
@@ -788,77 +788,6 @@ def project_wells_new(filename, working_dir, sheet_name=None, do_rename=False, s
     return result
 
                 
-def project_wells(filename, working_dir):
-    """
-    Returns a dictionary containing the requested wells from the project excel table
-
-    :param filename:
-        Excel file with well names and las files
-    :param working_dir:
-    :return:
-        dict
-        dictionary with las file names as keys
-    """
-    from blixt_geo_py.utils.utils import fix_well_name
-    from blixt_geo_py.utils.utils import isnan
-    from blixt_geo_py.utils.utils import print_info
-    result = {}
-    selected_wells = get_selected_wells(filename)
-    sheet_name = 'Well logs'
-    table = pd.read_excel(filename, header=1, sheet_name=sheet_name, engine='openpyxl')
-    for i, ans in enumerate(table['Given well name']):
-        # skip empty rows
-        if not isinstance(ans, str):
-            continue
-        # skip las files we have chosen to ignore
-        if table['Use this file'][i].lower() == 'no':
-            continue
-        if fix_well_name(ans) in selected_wells:
-            temp_dict = {}
-            log_dict = {}
-            for key in list(table.keys()):
-                if (key.lower() == 'las file') or (key.lower() == 'use this file'):
-                    continue
-                elif (key.lower() == 'given well name') or \
-                        (key.lower() == 'note') or \
-                        (key.lower() == 'translate log names'):
-                    if isinstance(table[key][i], str):
-                        if key.lower() == 'given well name':
-                            value = fix_well_name(table[key][i])
-                        else:
-                            value = table[key][i]
-                        temp_dict[key] = value
-                    else:
-                        temp_dict[key] = None  # avoid NaN
-                else:
-                    val = table[key][i]
-                    if isnan(val):
-                        continue
-                    else:
-                        this_list = make_clean_list(table[key][i], small_cap=True)
-                        for log_name in this_list:
-                            if '->' in log_name:
-                                error_txt = \
-                                    "Log name {} contain 'Translate to' symbol, ".format(log_name) + \
-                                    'new version of project_wells must be used'
-                                print_info(error_txt, 'error', logger)
-                                raise IOError(error_txt)
-                            log_dict[log_name] = key
-                temp_dict['logs'] = log_dict
-            # avoid las file names which aren't correctly given as strings
-            if not isinstance(table['las file'][i], str):
-                temp_file = False
-            else:
-                temp_file = test_file_path(table['las file'][i], working_dir)
-            if temp_file is False:
-                warn_txt = 'Warning, las file {} for well {} does not exist'.format(
-                    table['las file'][i], ans)
-                print_info(warn_txt, 'warning', logger)
-                raise Warning(warn_txt)
-            result[test_file_path(table['las file'][i], working_dir)] = temp_dict
-    return result
-
-
 def get_selected_wells(filename):
     """
     :param filename
@@ -881,82 +810,6 @@ def get_selected_wells(filename):
             if this_well not in selected_wells:
                 selected_wells.append(this_well)
     return selected_wells
-
-
-def invert_well_table(well_table, well_name, rename=True):
-    """
-    Typically, the "log_table"
-    :param well_table:
-        dict
-        As output from project_wells() above
-    :param well_name:
-        str
-        name of the well we want to extract the "inverted well table" from well_table
-    :param rename:
-        bool
-        if True it uses the "Translate log name" information to rename log names
-    :return:
-        dict
-        As opposed to the commonly used "log_table", which relates a log type with one specific log, this dictionary
-        relates a log type with multiple log names
-        E.G. {'Resisitivity': ['rdep', 'rmed', 'rsha'], ...}
-    """
-    out = {}
-    rdt = None
-    if rename:
-        rdt = get_rename_logs_dict(well_table)
-    for key in list(well_table.keys()):
-        if well_table[key]['Given well name'] == well_name:
-            for lname, logtype in well_table[key]['logs'].items():
-                _renamed = False
-                if logtype not in list(out.keys()):
-                    out[logtype] = []
-                if rename and (rdt is not None):
-                    for to_name, from_names in rdt[key].items():
-                        if lname.lower() in from_names:
-                            _renamed = True
-                            out[logtype].append(to_name.lower())
-                if not _renamed:
-                    out[logtype].append(lname.lower())
-    return out
-
-
-def get_rename_logs_dict(well_table):
-    """
-    Interprets the "Translate log names"  keys of the well_table and returns a rename_logs dict.
-
-    :param well_table:
-        dict
-        as returned from project_wells()
-    :return:
-        dict or None
-        {<las file name> : {'gr': ['gr_cpi'],
-                            'neu': ['neu_cpi'],
-                            'phit': ['phit_cpi'],
-                            ...} }
-    """
-    rename_logs = {}
-    for las_file, val in well_table.items():
-        these_rename_logs = {}
-        if 'Translate log names' not in list(val.keys()):
-            rename_logs[las_file] = None
-            continue
-        if val['Translate log names'] is None:
-            rename_logs[las_file] = None
-            continue
-        _dict = interpret_rename_string(val['Translate log names'])
-        for key in list(_dict.keys()):
-            if key in list(these_rename_logs.keys()):
-                if not _dict[key] in these_rename_logs[key]:  # only insert same rename pair once
-                    these_rename_logs[key].append(_dict[key].lower())
-            else:
-                these_rename_logs[key] = [_dict[key].lower()]
-        if len(these_rename_logs) < 1:
-            rename_logs[las_file] = None
-        else:
-            rename_logs[las_file] = these_rename_logs
-
-    return rename_logs
 
 
 def project_files_info(filename, sheet_name):
@@ -1070,28 +923,6 @@ def project_working_intervals(filename):
     table = pd.read_excel(filename, header=4, sheet_name='Working intervals', engine='openpyxl')
     result = {}
     return return_dict_from_tops(table, 'Given well name', 'Interval name', 'Top depth', include_base='Base depth')
-
-
-def collect_project_wells(well_table, target_dir):
-    """
-    Copies all las files in the well table (the output from project_wells()) to the folder target_dir.
-
-    :param well_table:
-        dictionary, as output from project_wells()
-    :return:
-    """
-    from shutil import copyfile, SameFileError
-    for las_file in list(well_table.keys()):
-        if os.path.isfile(las_file):
-            short_name = os.path.split(las_file)[-1]
-            print('Copying file {} to {}'.format(
-                short_name, target_dir
-            ))
-            try:
-                copyfile(las_file, os.path.join(target_dir, short_name))
-            except SameFileError:
-                print('  File {} exists in target directory. Skipping to next'.format(short_name))
-                continue
 
 
 def read_sums_and_averages(filename, header=20):
@@ -1311,9 +1142,7 @@ def read_tops(filename, top=True, zstick='md', frmt=None, only_these_wells=None)
     :param only_these_wells:
         list
         list of well names to look for, so that the reading in can be speeded up
-        Populate this list by extracting a well_table, and use the well listed there
-        > well_table = blixt_geo_py.io.io.project_wells(project_table_file)
-        > only_these_wells = list(set([x['Given well name'] for x in well_table.values()]))
+        e.g. the names of the wells in the project table
         NOTE! The naming convention of the wells in the project table file must be the same as the one
         used in tops
     :return:
@@ -2050,7 +1879,6 @@ def read_las_file(file_name: str, encoding: str | None = None,
                   rename_logs: dict | None = None) -> tuple[dict, dict]:
     """
     Reads a las file (LAS 1.2, 2.0 and 3.0, wrapped or not) using lasio, and returns its header and data.
-    Replaces the old home-made well_reader()
 
     The null value of the las file is replaced by np.nan in the data.
 

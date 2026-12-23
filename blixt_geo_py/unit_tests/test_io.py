@@ -290,41 +290,6 @@ class LasTestCase(unittest.TestCase):
             np.testing.assert_allclose(w.get_log_curve(_name).values, _lc.values)
 
 
-class UtilsTestCase(unittest.TestCase):
-    well_table = {'test_data/Well A.las':
-                      {'Given well name': 'WELL_A',
-                       'logs': {
-                           'vp_dry': 'P velocity',
-                           'vp_gas': 'P velocity',
-                           'vs_dry': 'S velocity',
-                           'vs_gas': 'S velocity',
-                           'vs_test': 'S velocity',
-                           'rho_dry': 'Density',
-                           'rho_gas': 'Density',
-                           'phie': 'Porosity',
-                           'vcl': 'Volume'},
-                       'Translate log names': 'Vs_gas->Vs_g, VS_TEST->VS_T, phie->phi',
-                       'Note': 'Some notes for well A'},
-                  'test_data/Well B.las':
-                      {'Given well name': 'WELL_B',
-                       'logs': {
-                           'vp_dry': 'P velocity',
-                           'vp_sg08': 'P velocity',
-                           'vs_dry': 'S velocity',
-                           'vs_sg08': 'S velocity',
-                           'rho_dry': 'Density',
-                           'rho_sg08': 'Density',
-                           'phie': 'Porosity',
-                           'vcl': 'Volume'},
-                       'Translate log names': 'vs_sg08->Vs_g, phie->phi',
-                       'Note': 'Some notes for well B'}}
-    def test_well_table(self):
-        wt = UtilsTestCase.well_table
-        out = uio.invert_well_table(wt, well_name='WELL_A', rename=True)
-        with self.subTest():
-            print(out)
-            self.assertTrue(True)
-
 class OthersTestCase(unittest.TestCase):
     mask_str = 'VCL>0.8, PHIE>0.1'
     print(uio.interpret_cutoffs_string(mask_str))
