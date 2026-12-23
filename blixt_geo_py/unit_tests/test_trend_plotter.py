@@ -17,22 +17,19 @@ class TestCases(unittest.TestCase):
         tp = TrendPlotter({str(_s.name):_s for _s in [ds1, ds2]},
                           x='md',
                           y='var_two',
-                          cutoffs=coffs,
-                          working_intervals=wis,
                           project_table="C:\\Users\\emb\\Downloads\\Book.xlsx")
 
         d_cds = tp.cds
 
-        return tp.draw(d_cds)
+        result = tp.draw(d_cds)
+        return result + (tp.add_cutoffs_table(coffs), tp.add_interval_table(wis))
 
     def test_calc_trend(self):
         ds1, ds2, wis, coffs = make_data_sources()
 
         tp = TrendPlotter({str(_s.name):_s for _s in [ds1, ds2]},
                           x='md',
-                          y='var_two',
-                          cutoffs=coffs,
-                          working_intervals=wis)
+                          y='var_two')
         cds = tp.cds
         tp.calc_trend('md', 'var_two', cds, verbose=True)
 

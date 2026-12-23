@@ -118,21 +118,23 @@ class TestCases(unittest.TestCase):
     def test_data_classification(self):
         ds1, ds2, wis, cutoffs = make_data_sources()
 
-        xp = CrossPlotter({_s.name:_s for _s in [ds1, ds2]}, cutoffs=cutoffs)
+        xp = CrossPlotter({_s.name:_s for _s in [ds1, ds2]})
         d_cds = xp.cds
 
-        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis = xp.draw(d_cds)
+        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask = xp.draw(d_cds)
+        cutoffs_layout = xp.add_cutoffs_table(cutoffs)
 
-        return xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis
+        return xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, cutoffs_layout
 
     def test_working_intervals(self):
         ds1, ds2, wis, cutoffs = make_data_sources()
-        xp = CrossPlotter({_s.name:_s for _s in [ds1, ds2]}, working_intervals=wis)
+        xp = CrossPlotter({_s.name:_s for _s in [ds1, ds2]})
         d_cds = xp.cds
 
-        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis = xp.draw(d_cds)
+        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask = xp.draw(d_cds)
+        intervals_layout = xp.add_interval_table(wis)
 
-        return xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, wis_guis
+        return xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, intervals_layout
 
     def test_both(self):
         small = True
@@ -141,13 +143,14 @@ class TestCases(unittest.TestCase):
         else:
             ds1, ds2, wis, cutoffs = make_data_sources()
 
-        xp = CrossPlotter({_s.name:_s for _s in [ds1, ds2]}, cutoffs=cutoffs, working_intervals=wis)
+        xp = CrossPlotter({_s.name:_s for _s in [ds1, ds2]})
         d_cds = xp.cds
 
-        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis = (
-            xp.draw(d_cds, verbose=True))
+        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask = xp.draw(d_cds, verbose=True)
+        cutoffs_layout = xp.add_cutoffs_table(cutoffs, verbose=True)
+        intervals_layout = xp.add_interval_table(wis, verbose=True)
 
-        return xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis
+        return xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, cutoffs_layout, intervals_layout
 
 
     def test_data_source_order(self):
@@ -183,9 +186,11 @@ class TestCases(unittest.TestCase):
         ds1, ds2, wis, cutoffs = make_data_sources(size_1=10, size_2=12)
         ds1.name, ds1.well_name = 'one virg', 'one'
         ds2.name, ds2.well_name = 'two virg', 'two'
-        xp = CrossPlotter({_s.name: _s for _s in [ds1, ds2]}, working_intervals=wis)
+        xp = CrossPlotter({_s.name: _s for _s in [ds1, ds2]})
         cds = xp.cds
         _, _, _, _, _, apply_mask, *_ = xp.draw(cds)
+        # Added after draw(): the 'Apply masks' button still uses it
+        xp.add_interval_table(wis)
 
         # wi_1 only: 1350 - 1450 m in 'one', 1500 - 1900 m in 'two'
         wis_cds = xp.interval_table.cds
@@ -199,13 +204,53 @@ class TestCases(unittest.TestCase):
         np.testing.assert_array_equal(np.asarray(cds.data['mask'], dtype=bool), expected)
         self.assertEqual(xp.point_well_names(), ['one'] * 10 + ['two'] * 12)
 
+    def test_tables_are_added_after_draw(self):
+        from blixt_geo_py.core.core import ClassificationTable, WorkingIntervalsTable
+        ds1, ds2, wis, cutoffs = make_data_sources(size_1=10, size_2=12)
+        xp = CrossPlotter({_s.name: _s for _s in [ds1, ds2]})
+        self.assertIsNone(xp.cutoffs_table)
+        self.assertIsNone(xp.interval_table)
+        cds = xp.cds
+        result = xp.draw(cds)
+        self.assertEqual(7, len(result))
+        apply_mask = result[5]
+
+        # Without tables, 'Apply masks' shows all data
+        self._apply_masks(apply_mask)
+        self.assertTrue(all(cds.data['mask']))
+
+        xp.add_cutoffs_table(cutoffs)
+        xp.add_interval_table(wis)
+        self.assertIsInstance(xp.cutoffs_table, ClassificationTable)
+        self.assertIsInstance(xp.interval_table, WorkingIntervalsTable)
+        # No interval is used to start with
+        self.assertFalse(any(xp.interval_table.cds.data['use']))
+        with self.assertRaises(TypeError):
+            xp.add_interval_table(wis.get_intervals_dict('one'))
+        # The old arguments are gone
+        with self.assertRaises(TypeError):
+            CrossPlotter({_s.name: _s for _s in [ds1, ds2]}, cutoffs=cutoffs)
+
+    def test_tables_are_shared(self):
+        # The same tables given to two CrossPlotters
+        ds1, ds2, wis, cutoffs = make_data_sources(size_1=10, size_2=12)
+        xp1 = CrossPlotter({_s.name: _s for _s in [ds1, ds2]})
+        xp1.add_cutoffs_table(cutoffs)
+        xp1.add_interval_table(wis)
+        xp2 = CrossPlotter({_s.name: _s for _s in [ds1, ds2]})
+        xp2.add_cutoffs_table(xp1.cutoffs_table)
+        xp2.add_interval_table(xp1.interval_table)
+        self.assertIs(xp1.cutoffs_table, xp2.cutoffs_table)
+        self.assertIs(xp1.interval_table, xp2.interval_table)
+
     def test_working_intervals_mask_without_md(self):
         # Without MD the working intervals can't be applied: the mask is kept, and the button says why
         from blixt_geo_py import Q_
         ds = [DataSource(name=_n, data={'a': Q_(np.arange(5.), 'm/s'), 'b': Q_(np.arange(5.), 'm')})
               for _n in ['one', 'two']]
         _, _, wis, _ = make_data_sources(size_1=5, size_2=5)
-        xp = CrossPlotter({_s.name: _s for _s in ds}, working_intervals=wis)
+        xp = CrossPlotter({_s.name: _s for _s in ds})
+        xp.add_interval_table(wis)
         self.assertIsNone(xp.depth_in_m())
         cds = xp.cds
         _, _, _, _, _, apply_mask, *_ = xp.draw(cds)

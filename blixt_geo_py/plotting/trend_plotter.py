@@ -26,17 +26,16 @@ class TrendPlotter(CrossPlotter):
 
     Intended use
     > data_sources = ...  # See cross_plotter.py DataSource for explanation
-    > working_intervals = ...
-    > cutoffs = ...
-    > dt_plot = DepthTrendPlotter(data_sources, working_intervals, cutoffs)
-    >
+    > dt_plot = TrendPlotter(data_sources, x='tvd', y='vp')
+    > (xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask,
+    >  calc_trend, calc_all_and_save) = dt_plot.draw(dt_plot.cds)
+    > cutoffs_layout = dt_plot.add_cutoffs_table(cutoffs)
+    > intervals_layout = dt_plot.add_interval_table(working_intervals)
     """
     def __init__(self,
                  data_sources: dict,
                  x: str,
                  y: str | None = None,
-                 working_intervals: Intervals | None = None,
-                 cutoffs: Cutoffs | None = None,
                  width: int | None = None,
                  height: int | None = None,
                  tools: list | None = None,
@@ -59,8 +58,6 @@ class TrendPlotter(CrossPlotter):
             str
             Name of the dependent variable (e.g. 'vp_oil')
 
-        :param working_intervals:
-        :param cutoffs:
         :param width:
         :param height:
         :param tools:
@@ -73,7 +70,7 @@ class TrendPlotter(CrossPlotter):
             width = 900
         self.project_table = project_table
 
-        super().__init__(data_sources, x, y, working_intervals, cutoffs, width, height, tools)
+        super().__init__(data_sources, x, y, width=width, height=height, tools=tools)
 
     def calc_trend(self,
                    x_param: str,
@@ -175,7 +172,7 @@ class TrendPlotter(CrossPlotter):
                 """
             ))
 
-        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis = super().draw(cds)
+        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask = super().draw(cds)
         x_menu.disabled = True
 
         def calc_trend_func():
@@ -207,6 +204,4 @@ class TrendPlotter(CrossPlotter):
         calc_all_and_save.on_click(calc_save_func)
 
         return (xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask,
-                ct_guis,
-                wis_guis,
                 calc_trend, calc_all_and_save)

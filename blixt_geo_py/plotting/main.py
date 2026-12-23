@@ -44,31 +44,31 @@ elif test == 'log_plotter__test_well_plotter_with_cutoffs':
 elif test == 'cross_plotter__test_working_intervals':
     from blixt_geo_py.unit_tests import test_cross_plotter
     test = test_cross_plotter.TestCases()
-    xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, wis_guis = test.test_working_intervals()
+    xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, intervals_layout = (
+        test.test_working_intervals())
     curdoc().add_root(
         row(
             column(
                 xplot,
                 row(x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask),
             ),
-            column( wis_guis  # ,
-                   )
+            intervals_layout
         )
     )
 
 elif test == 'cross_plotter__test_both':
     from blixt_geo_py.unit_tests import test_cross_plotter
     test = test_cross_plotter.TestCases()
-    xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis = test.test_both()
+    xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, cutoffs_layout, intervals_layout = (
+        test.test_both())
     curdoc().add_root(
        row(
           column(
               xplot,
               row(x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask),
           ),
-          column(ct_guis[0],
-                 ct_guis[1],
-                 wis_guis
+          column(cutoffs_layout,
+                 intervals_layout
                  )
        )
     )
@@ -76,7 +76,7 @@ elif test == 'cross_plotter__test_both':
 elif test == 'rp_plotter__test_well':
     from blixt_geo_py.unit_tests import test_rp_plotter
     test = test_rp_plotter.TestCases()
-    xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis, style_table\
+    xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, cutoffs_layout, style_table\
         = test.test_well(unit_test=False)
     curdoc().add_root(
         row(
@@ -85,8 +85,7 @@ elif test == 'rp_plotter__test_well':
                 row(x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask)
             ),
             column(style_table,
-                   column(ct_guis[0], ct_guis[1]),
-                   column(wis_guis)
+                   cutoffs_layout
                    )
         )
     )
@@ -94,7 +93,7 @@ elif test == 'rp_plotter__test_well':
 elif test == 'rp_plotter__test_well_with_rpt':
     from blixt_geo_py.unit_tests import test_rp_plotter
     test = test_rp_plotter.TestCases()
-    (xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis, style_table,
+    (xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, cutoffs_layout, style_table,
      rpt_dt, add_row, var_select, delete_row, update_table) = test.test_well_with_rpt(unit_test=False)
     curdoc().add_root(
         row(
@@ -103,8 +102,7 @@ elif test == 'rp_plotter__test_well_with_rpt':
                 row(x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask)
             ),
             column(style_table,
-                   column(ct_guis[0], ct_guis[1]),
-                   column(wis_guis),
+                   cutoffs_layout,
                    column(
                        rpt_dt, row(add_row, var_select, delete_row, update_table)
                    )
@@ -149,7 +147,7 @@ elif test == 'templates_table__test_dialog':
     ds = well.data_source()
     xp = CrossPlotter({ds.name: ds}, x='vp_dry', y='phie')
     x_cds = xp.cds
-    xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis = xp.draw(x_cds)
+    xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask = xp.draw(x_cds)
     style_table = xp.add_data_source_style(x_cds)
     xp.link_templates(x_cds, templates.log_cds, templates.well_cds, log_types=log_types_of(well))
     curdoc().add_root(

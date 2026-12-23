@@ -80,17 +80,14 @@ class TestCases(unittest.TestCase):
         lt1 = LogTable(name='standard', log_table={'P velocity': 'vp', 'S velocity': 'vs', 'Density': 'rho',
                                                    'Porosity': 'phie', 'Volume': 'vcl'})
 
-        tp = RockPhysicsPlotter([w1, w2],
-                                [lt1],
-                                cutoffs=coffs,
-                                working_intervals=wis,
-                                )
+        tp = RockPhysicsPlotter([w1, w2], [lt1])
 
         d_cds = tp.cds
 
-        (xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask,
-         ct_guis, wis_guis, style_table,
+        (xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, style_table,
          rpt_dt, add_row, var_select, delete_row, update_table) = tp.draw(d_cds)
+        cutoffs_layout = tp.add_cutoffs_table(coffs)
+        intervals_layout = tp.add_interval_table(wis)
         if unit_test:
             show(
                 row(
@@ -99,15 +96,15 @@ class TestCases(unittest.TestCase):
                         row(x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask)
                     ),
                     column(style_table,
-                           column(ct_guis[0], ct_guis[1]),
-                           # ct_guis,
-                           wis_guis
+                           cutoffs_layout,
+                           intervals_layout
                            )
                 )
             )
             return None
         else:
-            return xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis, style_table
+            return (xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, cutoffs_layout,
+                    intervals_layout, style_table)
 
     def test_well(self, unit_test=True):
         from blixt_geo_py.core.well import Well
@@ -128,18 +125,13 @@ class TestCases(unittest.TestCase):
         rule2 = CutoffRule('vcl', '<', Q_(0.4, ''))
         cutoffs = Cutoffs(cutoffs=[rule1, rule2])
 
-        tp = RockPhysicsPlotter([w],
-                                log_tables=[lt1, lt2, lt3],
-                                cutoffs=cutoffs,
-                                working_intervals=None,
-                                )
+        tp = RockPhysicsPlotter([w], log_tables=[lt1, lt2, lt3])
 
         d_cds = tp.cds
 
-        (xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask,
-         ct_guis,
-         wis_guis, style_table,
+        (xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, style_table,
          rpt_dt, add_row, var_select, delete__row, update_table) = tp.draw(d_cds)
+        cutoffs_layout = tp.add_cutoffs_table(cutoffs)
         if unit_test:
             show(
                 row(
@@ -148,13 +140,12 @@ class TestCases(unittest.TestCase):
                         row(x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask)
                     ),
                     column(style_table,
-                           column(ct_guis[0], ct_guis[1]),
-                           column(wis_guis)
+                           cutoffs_layout
                            )
                 )
             )
         else:
-            return xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis, style_table
+            return xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, cutoffs_layout, style_table
 
 
     def test_well_with_rpt(self, unit_test=True):
@@ -182,20 +173,17 @@ class TestCases(unittest.TestCase):
         rule2 = CutoffRule('vcl', '<', Q_(0.4, ''))
         cutoffs = Cutoffs(cutoffs=[rule1, rule2])
 
-        tp = RockPhysicsPlotter([w],
-                                log_tables=[lt1, lt2, lt3],
-                                cutoffs=cutoffs,
-                                working_intervals=None,
-                          )
+        tp = RockPhysicsPlotter([w], log_tables=[lt1, lt2, lt3])
 
         d_cds = tp.cds
 
-        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis, style_table, \
+        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, style_table, \
             rpt_dt, add_row, var_select, delete_row, update_table = tp.draw(d_cds,
                                                                             rpt_variable=phi,
                                                                             rpt_constants=sw,
                                                                             rpt_function=rpt_phi_sw,
                                                                             rpt_annotations=annotations)
+        cutoffs_layout = tp.add_cutoffs_table(cutoffs)
 
         # The below lines have/should have been implemented in RockPhysicsPlotter
         # rpt_table = RptVariableTable()
@@ -223,11 +211,10 @@ class TestCases(unittest.TestCase):
                         row(x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask)
                     ),
                     column(style_table,
-                           column(ct_guis[0], ct_guis[1]),
-                           column(wis_guis)
+                           cutoffs_layout
                            )
                 )
             )
         else:
-            return (xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis, style_table,
+            return (xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, cutoffs_layout, style_table,
                     rpt_dt, add_row, var_select, delete_row, update_table)

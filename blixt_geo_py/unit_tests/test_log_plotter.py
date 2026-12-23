@@ -301,6 +301,45 @@ class TestCases(unittest.TestCase):
         well_plot = WellPlotter(well, column_content, rel_widths=[1., 1., 1.])
         show(well_plot.draw_ext_toolbar())
 
+    def test_tables_shared_with_cross_plotter(self):
+        # The same pattern as the CrossPlotter: draw(), then add_cutoffs_table() and add_interval_table(), which
+        # can be given the tables of a CrossPlotter to share them
+        from bokeh.models import DataTable
+        from blixt_geo_py.core.core import Intervals
+        from blixt_geo_py.plotting.cross_plotter import CrossPlotter
+        well, cutoffs = make_well_data()
+        wis = Intervals()
+        wis.read_blixt_tops(project_table)
+
+        ds = well.data_source()
+        xp = CrossPlotter({ds.name: ds}, x='vp_dry', y='phie')
+        xp.draw(xp.cds)
+        xp.add_cutoffs_table(cutoffs)
+        xp.add_interval_table(wis)
+
+        well_plot = WellPlotter(well, [['vsh'], [], ['phie']], rel_widths=[1., 0.3, 1.])
+        with self.assertRaises(RuntimeError):
+            well_plot.add_interval_table(wis)  # before draw()
+        well_plot.draw(title=well.name)
+        cutoffs_layout = well_plot.add_cutoffs_table(xp.cutoffs_table)
+        self.assertIn(xp.cutoffs_table.cds, [_t.source for _t in cutoffs_layout.select({'type': DataTable})])
+        # The well name is the one of the WellPlotter
+        intervals_table = well_plot.add_interval_table(xp.interval_table, column_index=1)
+        self.assertEqual(wis.get_intervals_dict(well.name)['name'], list(intervals_table.source.data['name']))
+        # Linked with the intervals of the CrossPlotter, which start unused
+        self.assertFalse(any(intervals_table.source.data['visible']))
+        # An Intervals, or a dict, gives intervals of its own
+        own = well_plot.add_interval_table(wis)
+        self.assertTrue(all(own.source.data['visible']))
+
+        # LogPlotter takes the data source as an optional argument
+        common_cds, line1, line2, _, _, cutoffs = make_test_data()
+        lp = LogPlotter(columns=[LogColumn('c1', lines=[line1, line2])])
+        lp.draw()
+        layout = lp.add_cutoffs_table(cutoffs)
+        rules_cds = [_t.source for _t in layout.select({'type': DataTable}) if 'operator' in _t.source.data][0]
+        self.assertEqual(len(cutoffs.cutoffs), len(rules_cds.data['name']))
+
     def test_well_plotter_with_strat_table(self):
         from blixt_geo_py.core.core import Intervals
         well, cutoffs = make_well_data()

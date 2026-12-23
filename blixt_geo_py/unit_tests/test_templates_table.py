@@ -141,7 +141,7 @@ class TestCases(unittest.TestCase):
         ds = well.data_source()
         xp = CrossPlotter({ds.name: ds}, x='vp_dry', y='phie')
         cds = xp.cds
-        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis = xp.draw(cds)
+        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask = xp.draw(cds)
         style_table = xp.add_data_source_style(cds)
         xp.link_templates(cds, table.log_cds, table.well_cds, log_types=log_types_of(well))
         # The current color and symbol of Well_F are applied to its data source directly

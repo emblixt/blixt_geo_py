@@ -506,20 +506,22 @@ class CrossPlotter:
     > xp = CrossPlotter(data_sources)
     > cds = xp.cds()
         # Now you can add any additional functionality to control the cds
-    > xplot, x_menu, y_menu, size_menu, ... = xp.draw(cds)
+    > xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask = xp.draw(cds)
         # Now you can show and draw the xplot and the different menus
+        # The working intervals and the cutoffs are added as tables, which the 'Apply masks' button uses
+    > cutoffs_layout = xp.add_cutoffs_table(cutoffs)
+    > intervals_layout = xp.add_interval_table(working_intervals)
 
     """
     def __init__(self,
                  data_sources: dict,
                  x: str | None = None,
                  y: str | None = None,
-                 working_intervals: Intervals | None = None,
-                 cutoffs: Cutoffs | None = None,
                  width: int | None = None,
                  height: int | None = None,
                  tools: list | None = None):
         """
+        The working intervals and the cutoffs are added with add_interval_table() and add_cutoffs_table()
 
         :param data_sources:
             dictionary of DataSource's
@@ -531,13 +533,6 @@ class CrossPlotter:
         :param y:
             str
             Name of the Y variable
-        :param working_intervals:
-            Intervals
-            Object containing the working intervals
-        :param cutoffs:
-            Cutoffs, or list of Cutoffs
-            The rules used for masks and classification. Each Cutoffs object becomes one class of the
-            ClassificationTable (its rules combined with AND), and the rules are listed in its CutoffRulesTable
         :param width:
             int
         :param height:
@@ -575,16 +570,10 @@ class CrossPlotter:
         self._y_menu = None
         self._menu_callbacks = []
         self._style_table = DataSourceStyle(self._data_sources)
-        self.cutoffs = cutoffs
+        # Set by add_cutoffs_table() and add_interval_table()
         self._cutoffs_table = None
-        if self.cutoffs is not None:
-            self._cutoffs_table = ClassificationTable(rules=self.cutoffs)
         self.active_cutoffs = []
-
-        self.working_intervals = working_intervals
         self._interval_table = None
-        if self.working_intervals is not None:
-            self._interval_table = WorkingIntervalsTable(self.working_intervals, set_all_active=False)
         self.active_intervals = []
 
 
@@ -614,7 +603,67 @@ class CrossPlotter:
 
     @property
     def interval_table(self):
+        """The WorkingIntervalsTable: the working intervals used as masks"""
         return self._interval_table
+
+    @property
+    def working_intervals(self):
+        """The Intervals of the interval table, or None"""
+        return None if self._interval_table is None else self._interval_table.intervals
+
+    def add_cutoffs_table(self, cutoffs=None, width: int | None = None, verbose: bool = False):
+        """
+        Adds a table of cutoff rules, and a table of classes made from them, which the 'Apply masks' button of draw()
+        uses to mask the data. The classes that are ticked 'Use as cutoff' are combined with OR, and each class is
+        the AND of its rules. Can be called before or after draw()
+
+        :param cutoffs:
+            One of:
+            - a Cutoffs object (one class), a list of Cutoffs objects (one class each), or a list of CutoffRule
+            - a ClassificationTable, e.g. the cutoffs_table of another CrossPlotter, or the one given to
+              LogPlotter.add_cutoffs_table(). The plots then share the rules and the classes
+            - None gives empty tables, where rules and classes can be added
+        :param width:
+            int
+            Width of the tables in pixels, when a new ClassificationTable is made
+        :param verbose:
+        :return:
+            bokeh column layout with the rules table and the classes table
+        """
+        from bokeh.models import Column
+        if isinstance(cutoffs, ClassificationTable):
+            self._cutoffs_table = cutoffs
+        else:
+            self._cutoffs_table = ClassificationTable(rules=cutoffs, width=width)
+        rules_layout, classes_layout = self._cutoffs_table.draw(self.common_variables, self.common_units,
+                                                                verbose=verbose)
+        return Column(rules_layout, classes_layout)
+
+    def add_interval_table(self, working_intervals, width: int | None = None, verbose: bool = False):
+        """
+        Adds a table of the working intervals, which the 'Apply masks' button of draw() uses to mask the data.
+        Can be called before or after draw()
+
+        :param working_intervals:
+            One of:
+            - an Intervals object. No interval is used to start with
+            - a WorkingIntervalsTable, e.g. the interval_table of another CrossPlotter. The plots then share which
+              intervals are used, also with a LogPlotter it is given to (LogPlotter.add_interval_table())
+        :param width:
+            int
+            Width of the table in pixels, when a new WorkingIntervalsTable is made
+        :param verbose:
+        :return:
+            bokeh column layout with the table
+        """
+        if isinstance(working_intervals, WorkingIntervalsTable):
+            self._interval_table = working_intervals
+        elif isinstance(working_intervals, Intervals):
+            self._interval_table = WorkingIntervalsTable(working_intervals, width=width, set_all_active=False)
+        else:
+            raise TypeError('working_intervals must be an Intervals or a WorkingIntervalsTable, not {}'.format(
+                type(working_intervals).__name__))
+        return self._interval_table.draw(self._interval_table.cds, verbose=verbose)
 
     @property
     def all_variables(self):
@@ -1332,23 +1381,6 @@ class CrossPlotter:
         y_var = y_menu.value
         size_var = size_menu.value
 
-        # Draw the classification / cutoffs table
-        ct_cds = None
-        if self.cutoffs_table is not None:
-            ct_cds = self.cutoffs_table.cds
-            # The rules table, and the classes table
-            ct_guis = self.cutoffs_table.draw(self.common_variables, self.common_units, verbose=verbose)
-        else:
-            ct_guis = [Div(text='', width=10, height=10)]*2
-
-        # Draw the working intervals table
-        wis_cds = None
-        if self.interval_table is not None:
-            wis_cds = self.interval_table.cds
-            wis_guis = self.interval_table.draw(wis_cds, verbose=verbose)
-        else:
-            wis_guis = Div(text='', width=10, height=10)
-
         # Create a BooleanFilter using the 'mask' column
         boolean_filter = BooleanFilter(booleans=cds.data['mask'])
 
@@ -1454,13 +1486,15 @@ class CrossPlotter:
         )
 
         def apply_mask_function():
-            if self.cutoffs_table is not None and ct_cds is not None:
+            # The tables of add_cutoffs_table() and add_interval_table(), also when they are added after draw()
+            if self.cutoffs_table is not None:
                 _mask_ct = self.cutoffs_table.create_mask(cds, verbose=True)
-                self.active_cutoffs = self.cutoffs_table.active_cutoffs(ct_cds)
+                self.active_cutoffs = self.cutoffs_table.active_cutoffs(self.cutoffs_table.cds)
             else:
                 _mask_ct = np.ones(len(cds.data['mask']), dtype=bool)
 
-            if self.interval_table is not None and wis_cds is not None:
+            if self.interval_table is not None:
+                wis_cds = self.interval_table.cds
                 _md = self.depth_in_m()
                 if _md is None or len(_md) != len(cds.data['mask']):
                     # Tell the user, as an error in this callback is not shown in a notebook or a Voila app
@@ -1505,13 +1539,13 @@ class CrossPlotter:
 
         cds.js_on_change('data', data_change_callback)
 
-        return self.xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis
+        return self.xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask
 
     def show_plot(self, cds, out_file):
         # This is a short cut to give a quick view of the cross plot
         from bokeh.io import output_file
         output_file(out_file)
-        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis = self.draw(cds)
+        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask = self.draw(cds)
         style_table = self.add_data_source_style(cds)
         show(
             row(

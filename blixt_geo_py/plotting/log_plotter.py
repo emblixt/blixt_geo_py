@@ -307,12 +307,20 @@ class LogPlotter:
         log_cds.js_on_change('patching', callback)
         log_cds.js_on_change('data', callback)
 
+    def _drawn_plot(self, grid, method: str):
+        """The plot given as grid, or else the plot of the last draw() (or draw_ext_toolbar())"""
+        if grid is None:
+            grid = getattr(self, '_last_drawn', None)
+        if grid is None:
+            raise RuntimeError('Call draw() before {}(), or give the plot as grid'.format(method))
+        return grid
+
     def add_cutoffs_table(
             self,
-            common_cds: ColumnDataSource,
-            cutoffs: Cutoffs | None = None,
+            cutoffs=None,
             width: int | None = None,
-            grid=None):
+            grid=None,
+            common_cds: ColumnDataSource | None = None):
         """
         Adds a table of classification rules (cutoffs) that masks the data of all the lines in the plot, see
         add_classification_table(). The masked data is shown dimmed, and the plot updates as soon as a rule is
@@ -320,25 +328,26 @@ class LogPlotter:
 
         Call it after draw(): the plot of the last draw() (or draw_ext_toolbar()) is used, unless grid is given.
 
-        :param common_cds:
-            ColumnDataSource
-            One common CDS for all line objects in the plot.
-            To create a cutoff, the mask can be dependent on the data in the other columns too.
-            To make this work, we need to have a CDS which is common for all Lines in the LogPlotter
         :param cutoffs:
-            Cutoffs
-            Object containing the rules used for masks and classification. None gives an empty table
+            One of:
+            - a Cutoffs object (one class), a list of Cutoffs objects (one class each), or a list of CutoffRule
+            - a ClassificationTable, e.g. the cutoffs_table of a CrossPlotter. The plots then share the rules and the
+              classes
+            - None gives empty tables, where rules and classes can be added
         :param width:
             int
         :param grid:
             The plot from draw(). Default is the plot of the last draw()
+        :param common_cds:
+            ColumnDataSource
+            One common CDS for all line objects in the plot.
+            To create a cutoff, the mask can be dependent on the data in the other columns too.
+            To make this work, we need to have a CDS which is common for all Lines in the LogPlotter.
+            Default is the data source of the lines in the plot, when they share one
         :return:
             bokeh column layout with the table, its buttons and a status line
         """
-        if grid is None:
-            grid = getattr(self, '_last_drawn', None)
-        if grid is None:
-            raise RuntimeError('Call draw() before add_cutoffs_table(), or give the plot as grid')
+        grid = self._drawn_plot(grid, 'add_cutoffs_table')
         # The units of each log, from the templates of the lines, to convert the limits of the rules
         log_units = {}
         for _column in self.columns:
@@ -346,6 +355,42 @@ class LogPlotter:
                 if _line.units:
                     log_units[_line.x] = _line.units
         return add_classification_table(grid, cutoffs, data_cds=common_cds, log_units=log_units, width=width)
+
+    def add_interval_table(
+            self,
+            working_intervals,
+            well_name: str | None = None,
+            column_index: int | None = None,
+            width: int | None = None,
+            grid=None):
+        """
+        Adds the working intervals (stratigraphy) of one well to the plot, as lines across all columns, and as
+        coloured boxes in the column given by column_index, and returns a table that controls them, see
+        add_strat_table().
+
+        Call it after draw(): the plot of the last draw() (or draw_ext_toolbar()) is used, unless grid is given.
+
+        :param working_intervals:
+            One of:
+            - an Intervals object
+            - a WorkingIntervalsTable, e.g. the interval_table of a CrossPlotter. The Show checkboxes are then linked
+              both ways with the intervals used by that table
+            - a dict, as returned by Intervals.get_intervals_dict(well_name)
+        :param well_name:
+            str
+            Name of the well, needed for an Intervals or a WorkingIntervalsTable
+        :param column_index:
+            int
+            The column where the intervals are drawn as coloured boxes. None draws only the lines
+        :param width:
+            int
+        :param grid:
+            The plot from draw(). Default is the plot of the last draw()
+        :return:
+            DataTable
+        """
+        grid = self._drawn_plot(grid, 'add_interval_table')
+        return add_strat_table(grid, working_intervals, width=width, column_index=column_index, well_name=well_name)
 
     def draw(self, title: str | None = None) -> GridPlot | Column:
         """
@@ -726,6 +771,8 @@ class WellPlotter(LogPlotter):
         """
         from blixt_geo_py.utils.utils import print_info
 
+        # Used by add_interval_table()
+        self.well_name = well.name
         # This is necessary if we want to be able to use cutoffs to mask out data
         self.data_source = well.data_source()
         self.cds = self.data_source.cds
@@ -772,22 +819,37 @@ class WellPlotter(LogPlotter):
         self.log_types = {_log.name: _log.log_type for _log in (well.logs or []) if _log.log_type is not None}
 
 
-    def add_cutoffs_table(self, cutoffs: Cutoffs | None = None, width: int | None = None, grid=None):
+    def add_cutoffs_table(self, cutoffs=None, width: int | None = None, grid=None, common_cds=None):
         """
         Adds a table of classification rules (cutoffs) that masks the data of all logs in the plot. The masked data
         is shown dimmed, and the plot updates in the browser as soon as a rule is changed. Call it after draw()
 
         :param cutoffs:
-            Cutoffs
-            The rules to start with. None gives an empty table, where rules can be added
+            The rules to start with: a Cutoffs object, a list of Cutoffs objects or CutoffRule, or a
+            ClassificationTable (e.g. the cutoffs_table of a CrossPlotter) to share it. None gives an empty table,
+            where rules can be added
         :param width:
             int
         :param grid:
             The plot from draw(). Default is the plot of the last draw()
+        :param common_cds:
+            Default is the data source of the well
         :return:
             bokeh column layout with the table, its buttons and a status line
         """
-        return super().add_cutoffs_table(self.cds, cutoffs, width, grid=grid)
+        if common_cds is None:
+            common_cds = self.cds
+        return super().add_cutoffs_table(cutoffs, width, grid=grid, common_cds=common_cds)
+
+    def add_interval_table(self, working_intervals, well_name: str | None = None, column_index: int | None = None,
+                           width: int | None = None, grid=None):
+        """
+        Same as LogPlotter.add_interval_table(), but the well name is the name of the well of this plot
+        """
+        if well_name is None:
+            well_name = self.well_name
+        return super().add_interval_table(working_intervals, well_name=well_name, column_index=column_index,
+                                          width=width, grid=grid)
 
     def link_templates(self, grid: gridplot, log_cds: ColumnDataSource, log_types: dict | None = None):
         """

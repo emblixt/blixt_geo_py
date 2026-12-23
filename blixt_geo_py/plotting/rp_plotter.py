@@ -32,18 +32,17 @@ class RockPhysicsPlotter(CrossPlotter):
 
     Intended use
     > data_sources = ...  # See cross_plotter.py DataSource for explanation
-    > working_intervals = ...
-    > cutoffs = ...
-    > rp_plot = RockPhysicsPlotter(data_sources, working_intervals, cutoffs)
-    >
+    > rp_plot = RockPhysicsPlotter(wells, log_tables)
+    > (xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, style_table,
+    >  rpt_dt, add_row, var_select, delete_row, update_table) = rp_plot.draw(rp_plot.cds, ...)
+    > cutoffs_layout = rp_plot.add_cutoffs_table(cutoffs)
+    > intervals_layout = rp_plot.add_interval_table(working_intervals)
 
     NOTE the data_sources must have
     """
     def __init__(self,
                  wells: list,
                  log_tables: list,
-                 working_intervals: Intervals | None = None,
-                 cutoffs: Cutoffs | None = None,
                  width: int | None = None,
                  height: int | None = None,
                  tools: list | None = None
@@ -67,8 +66,6 @@ class RockPhysicsPlotter(CrossPlotter):
             But the LogTable can also include other logs (e.g. Porosity and Volume shale) that are useful for
             display, in particular for CutoffRules.
 
-        :param working_intervals:
-        :param cutoffs:
         :param width:
         :param height:
         :param tools:
@@ -87,8 +84,7 @@ class RockPhysicsPlotter(CrossPlotter):
 
         self._rpt_table = None
 
-        super().__init__(elastic_mod_sources, working_intervals=working_intervals, cutoffs=cutoffs, width=width,
-                         height=height, tools=tools)
+        super().__init__(elastic_mod_sources, width=width, height=height, tools=tools)
 
     def rpt_table(self,
                   rpt_variable: pint.Quantity | None = None,
@@ -189,7 +185,7 @@ class RockPhysicsPlotter(CrossPlotter):
                 """
             ))
 
-        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask, ct_guis, wis_guis = super().draw(cds)
+        xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask = super().draw(cds)
         style_table = self.add_data_source_style(cds)
 
         table_cds, rpt_lines_cds, rpt_dt, add_row, var_select, delete_row, update_table = self.rpt_table(
@@ -202,8 +198,6 @@ class RockPhysicsPlotter(CrossPlotter):
         # When there is no RPT table or plot, return results now, with rpt related results set to None
         if table_cds is None:
             return (xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask,
-                    ct_guis,
-                    wis_guis,
                     style_table,
                     rpt_dt, add_row, var_select, delete_row, update_table)
 
@@ -251,7 +245,5 @@ class RockPhysicsPlotter(CrossPlotter):
                          source=rpt_lines_cds)
 
         return (xplot, x_menu, y_menu, size_menu, color_menu, apply_mask, reset_mask,
-                ct_guis,
-                wis_guis,
                 style_table,
                 rpt_dt, add_row, var_select, delete_row, update_table)
